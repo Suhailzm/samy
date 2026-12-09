@@ -1,0 +1,236 @@
+package com.example.apkupdate
+
+import android.util.Base64
+import com.example.BuildConfig
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.net.URI
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.X509EncodedKeySpec
+
+object ApkUpdateConfig {
+    const val SIGNATURE_ALGORITHM: String = "SHA256withECDSA"
+    const val MANIFEST_SIGNATURE_HEADER: String = "SAMYGRAPHER-APK-OTA-V1"
+    const val PLACEHOLDER_HOST: String = "your-update-server.example.com"
+    const val PLACEHOLDER_MANIFEST_URL: String = "https://$PLACEHOLDER_HOST/apk-manifest.json"
+    const val PLACEHOLDER_PUBLIC_KEY: String = "REPLACE_WITH_YOUR_ECDSA_P256_APK_PUBLIC_KEY_BASE64"
+    const val MAX_MANIFEST_BYTES: Int = 256 * 1024
+    const val MAX_APK_BYTES: Long = 250L * 1024L * 1024L
+
+    fun resolveManifestUrl(): String =
+        runCatching { BuildConfig.APK_UPDATE_MANIFEST_URL }.getOrDefault("").trim()
+
+    fun resolvePinnedPublicKey(): String =
+        runCatching { BuildConfig.APK_UPDATE_PUBLIC_KEY }.getOrDefault("").trim()
+
+    fun isConfiguredManifestUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (!ApkUpdateValidator.isTrustedHttpsUrl(clean)) return false
+        val host = runCatching { URI(clean).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (host.isBlank() || host == PLACEHOLDER_HOST || host.endsWith(".example.com") || host == "example.com") {
+            return false
+        }
+        return true
+    }
+
+    fun isConfiguredPinnedPublicKey(rawKey: String): Boolean {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty() || trimmed == PLACEHOLDER_PUBLIC_KEY) return false
+        return ApkUpdateValidator.decodePinnedEcPublicKey(trimmed) != null
+    }
+}
+
+data class ApkUpdateManifest(
+    val packageName: String,
+    val versionName: String,
+    val versionCode: Int,
+    val releaseNotes: String,
+    val apkUrl: String,
+    val apkSha256: String,
+    val apkSize: Long,
+    val signatureAlgorithm: String,
+    val signature: String
+)
+
+sealed class ApkUpdateCheckResult {
+    data class UpdateAvailable(val manifest: ApkUpdateManifest) : ApkUpdateCheckResult()
+    data class UpToDate(val currentVersionCode: Int) : ApkUpdateCheckResult()
+    data class Skipped(val reason: String) : ApkUpdateCheckResult()
+    data class Failed(val reason: String) : ApkUpdateCheckResult()
+}
+
+sealed class ApkDownloadResult {
+    data class ReadyToInstall(val apkFile: File, val manifest: ApkUpdateManifest) : ApkDownloadResult()
+    data class Failed(val reason: String) : ApkDownloadResult()
+}
+
+object ApkUpdateValidator {
+    private val SHA256_REGEX = Regex("^[a-fA-F0-9]{64}$")
+    private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+    private val VERSION_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._\\- ]{0,48}$")
+
+    /**
+     * Enforces strict HTTPS URLs and blocks loopback, private, and link-local hosts.
+     */
+    fun isTrustedHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (!uri.rawUserInfo.isNullOrEmpty()) return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        if (host.isEmpty()) return false
+        if (isPrivateOrLoopbackHost(host)) return false
+        return true
+    }
+
+    private fun isPrivateOrLoopbackHost(host: String): Boolean {
+        val clean = host.removePrefix("[").removeSuffix("]").lowercase()
+        if (clean == "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local")) return true
+        if (clean == "::1" || clean == "::" || clean.startsWith("fe80:") ||
+            clean.startsWith("fc") || clean.startsWith("fd") ||
+            clean.startsWith("::ffff:") || clean.startsWith("0:")
+        ) {
+            return true
+        }
+        val ipv4Parts = clean.split(".")
+        if (ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull() in 0..255 }) {
+            val a = ipv4Parts[0].toInt()
+            val b = ipv4Parts[1].toInt()
+            if (a == 127 || a == 10 || a == 0) return true
+            if (a == 169 && b == 254) return true
+            if (a == 192 && b == 168) return true
+            if (a == 172 && b in 16..31) return true
+        }
+        return false
+    }
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun decodePinnedEcPublicKey(rawKey: String): ECPublicKey? {
+        val cleaned = rawKey
+            .replace("-----BEGIN PUBLIC KEY-----", "")
+            .replace("-----END PUBLIC KEY-----", "")
+            .replace("\\s+".toRegex(), "")
+            .trim()
+        if (cleaned.isEmpty() || cleaned == ApkUpdateConfig.PLACEHOLDER_PUBLIC_KEY) return null
+        return runCatching {
+            val derBytes = Base64.decode(cleaned, Base64.DEFAULT)
+            val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(derBytes))
+            val ecKey = key as? ECPublicKey ?: return@runCatching null
+            if (ecKey.params?.curve?.field?.fieldSize != 256) return@runCatching null
+            ecKey
+        }.getOrNull()
+    }
+
+    /**
+     * Deterministic UTF-8 canonical payload covering every security-critical manifest field.
+     * Matches scripts/publish_apk_release.py byte-for-byte.
+     */
+    fun buildCanonicalPayload(manifest: ApkUpdateManifest): String {
+        val notesHash = sha256Hex(manifest.releaseNotes.toByteArray(Charsets.UTF_8))
+        return buildString {
+            append(ApkUpdateConfig.MANIFEST_SIGNATURE_HEADER).append('\n')
+            append("packageName=").append(manifest.packageName).append('\n')
+            append("versionCode=").append(manifest.versionCode).append('\n')
+            append("versionName=").append(manifest.versionName).append('\n')
+            append("apkUrl=").append(manifest.apkUrl).append('\n')
+            append("apkSize=").append(manifest.apkSize).append('\n')
+            append("apkSha256=").append(manifest.apkSha256.lowercase()).append('\n')
+            append("releaseNotesSha256=").append(notesHash)
+        }
+    }
+
+    fun verifyManifestSignature(manifest: ApkUpdateManifest, pinnedPublicKeyRaw: String): Boolean {
+        if (manifest.signatureAlgorithm != ApkUpdateConfig.SIGNATURE_ALGORITHM) return false
+        if (manifest.signature.isBlank()) return false
+        val publicKey = decodePinnedEcPublicKey(pinnedPublicKeyRaw) ?: return false
+        return runCatching {
+            val sigBytes = Base64.decode(manifest.signature.trim(), Base64.DEFAULT)
+            val payloadBytes = buildCanonicalPayload(manifest).toByteArray(Charsets.UTF_8)
+            val verifier = Signature.getInstance(ApkUpdateConfig.SIGNATURE_ALGORITHM)
+            verifier.initVerify(publicKey)
+            verifier.update(payloadBytes)
+            verifier.verify(sigBytes)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Parses, validates, and cryptographically verifies the APK update manifest against the
+     * pinned public key BEFORE trusting version metadata, release notes, or the APK download URL.
+     */
+    fun parseAndVerifyManifest(
+        rawJson: String,
+        expectedPackageName: String,
+        pinnedPublicKeyRaw: String
+    ): ApkUpdateManifest {
+        val root = JSONObject(rawJson.trim())
+        val packageName = root.optString("packageName", "").trim()
+        val versionName = root.optString("versionName", "").trim()
+        val versionCode = root.optInt("versionCode", -1)
+        val releaseNotes = root.optString("releaseNotes", "").trim()
+        val apkUrl = root.optString("apkUrl", "").trim()
+        val apkSha256 = root.optString("apkSha256", "").trim().lowercase()
+        val apkSize = root.optLong("apkSize", -1L)
+        val signatureAlgorithm = root.optString("signatureAlgorithm", "").trim()
+        val signature = root.optString("signature", "").trim()
+
+        require(PACKAGE_NAME_REGEX.matches(packageName)) { "Invalid packageName in update manifest." }
+        require(VERSION_NAME_REGEX.matches(versionName)) { "Invalid versionName in update manifest." }
+        require(versionCode > 0) { "Invalid versionCode in update manifest." }
+        require(releaseNotes.length <= 4000) { "Release notes exceeded maximum allowed length." }
+        require(isTrustedHttpsUrl(apkUrl)) { "Download URL must be a trusted HTTPS URL." }
+        require(SHA256_REGEX.matches(apkSha256)) { "Invalid APK SHA-256 checksum in manifest." }
+        require(apkSize in 1L..ApkUpdateConfig.MAX_APK_BYTES) { "Invalid APK size in manifest: $apkSize" }
+        require(signatureAlgorithm == ApkUpdateConfig.SIGNATURE_ALGORITHM && signature.isNotEmpty()) {
+            "Update manifest is missing a valid SHA256withECDSA digital signature."
+        }
+
+        val manifest = ApkUpdateManifest(
+            packageName = packageName,
+            versionName = versionName,
+            versionCode = versionCode,
+            releaseNotes = releaseNotes,
+            apkUrl = apkUrl,
+            apkSha256 = apkSha256,
+            apkSize = apkSize,
+            signatureAlgorithm = signatureAlgorithm,
+            signature = signature
+        )
+
+        require(verifyManifestSignature(manifest, pinnedPublicKeyRaw)) {
+            "Digital signature verification failed against pinned public key."
+        }
+        require(manifest.packageName == expectedPackageName) {
+            "Manifest packageName '${manifest.packageName}' does not match this app ('$expectedPackageName')."
+        }
+
+        return manifest
+    }
+
+    fun verifyDownloadedApkFile(file: File, manifest: ApkUpdateManifest): Boolean {
+        if (!file.isFile) return false
+        if (file.length() != manifest.apkSize) return false
+        return sha256Hex(file).equals(manifest.apkSha256, ignoreCase = true)
+    }
+}

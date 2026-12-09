@@ -1,0 +1,23 @@
+{
+  "version": "1.0.0",
+  "minAppVersionCode": 1,
+  "minBridgeVersion": 1,
+  "entry": "index.html",
+  "files": [
+    {
+      "path": "app.js",
+      "sha256": "8e6ecee92cb62ed9ca75c194bf12a23c7cb54d53d6f845e039bc59936ce86923",
+      "size": 63307
+    },
+    {
+      "path": "index.html",
+      "sha256": "c41096661a4534dbc9149c191e7d1b9bce6f41301864e6536dbb86bbf5a89d9a",
+      "size": 551
+    },
+    {
+      "path": "styles.css",
+      "sha256": "249889adb6921822c046b9fa17e5ee3a0fd3a5eb51795b78fade3659bb011e64",
+      "size": 19342
+    }
+  ]
+}

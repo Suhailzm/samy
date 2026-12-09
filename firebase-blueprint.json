@@ -1,0 +1,125 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile stored under /users/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "TrackerProject": {
+      "title": "TrackerProject",
+      "description": "Video editing project record matching the original SAMYGRAPHER schema with Edited workflow date.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "client": { "type": "string" },
+        "projectName": { "type": "string" },
+        "workType": { "type": "string", "description": "Legacy optional field preserved for backward compatibility with existing records." },
+        "quantity": { "type": "integer" },
+        "amount": { "type": "number" },
+        "editDate": { "type": "string" },
+        "editedDate": { "type": "string", "description": "Editing completion date (YYYY-MM-DD) kept in sync with editedAt." },
+        "editedAt": { "type": "string", "description": "Actual date and time (YYYY-MM-DDTHH:mm) when editing was completed." },
+        "sentToClientAt": { "type": "string", "description": "Actual date and time (YYYY-MM-DDTHH:mm) when video was sent to client." },
+        "changesRequestedAt": { "type": "string", "description": "Actual date and time (YYYY-MM-DDTHH:mm) when client gave changes." },
+        "changesDoneAt": { "type": "string", "description": "Actual date and time (YYYY-MM-DDTHH:mm) when changes were completed." },
+        "closedAt": { "type": "string", "description": "Actual date and time (YYYY-MM-DDTHH:mm) when project was closed." },
+        "driveNumber": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "EDITING_CHAL_RAHI_HAI",
+            "EDITED",
+            "CLIENT_KO_BHEJA",
+            "CLIENT_NE_CHANGES_DIYE",
+            "CHANGES_HO_GAYE",
+            "PROJECT_CLOSE"
+          ]
+        },
+        "history": { "type": "array", "description": "Bounded list (max 100) of project history log entries" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "client", "projectName", "quantity", "amount", "editDate", "status", "history", "createdAt", "updatedAt"]
+    },
+    "TrackerShoot": {
+      "title": "TrackerShoot",
+      "description": "Wedding shoot record with style (Candid / Traditional / Candid + Trad) and duration (Half Day / Full Day).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "client": { "type": "string" },
+        "functionName": { "type": "string" },
+        "shootDate": { "type": "string" },
+        "amount": { "type": "number" },
+        "duration": { "type": "string", "enum": ["HALF_DAY", "FULL_DAY"] },
+        "style": { "type": "string", "enum": ["CANDID", "TRADITIONAL", "CANDID_TRAD"] },
+        "venue": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "client", "functionName", "shootDate", "amount", "duration", "style", "createdAt", "updatedAt"]
+    },
+    "TrackerPayment": {
+      "title": "TrackerPayment",
+      "description": "Received payment record separated by category (EDITING or SHOOT).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string" },
+        "note": { "type": "string" },
+        "category": { "type": "string", "enum": ["EDITING", "SHOOT"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "amount", "date", "createdAt", "updatedAt"]
+    },
+    "PrivacyLockSettings": {
+      "title": "PrivacyLockSettings",
+      "description": "Amount privacy lock settings (SHA-256 hashed PIN, biometric toggle, inactivity auto-hide seconds).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "pinHash": { "type": "string" },
+        "biometricEnabled": { "type": "boolean" },
+        "autoLockSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "biometricEnabled", "autoLockSeconds", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/TrackerProject" },
+      "description": "User's editing projects."
+    },
+    "/users/{userId}/shoots/{shootId}": {
+      "schema": { "$ref": "#/entities/TrackerShoot" },
+      "description": "User's wedding shoots."
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/TrackerPayment" },
+      "description": "User's received payments."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PrivacyLockSettings" },
+      "description": "User's amount privacy lock settings."
+    }
+  }
+}

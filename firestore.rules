@@ -1,0 +1,268 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isRequiredString(data, field, minLen, maxLen) {
+      return (field in data) && data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isNonNegativeNumber(val) {
+      return (val is int || val is float) && val >= 0 && val <= 1000000000;
+    }
+
+    function isPositiveNumber(val) {
+      return (val is int || val is float) && val > 0 && val <= 1000000000;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isValidTrackerStatus(status) {
+      return status in [
+        'EDITING_CHAL_RAHI_HAI',
+        'EDITED',
+        'CLIENT_KO_BHEJA',
+        'CLIENT_NE_CHANGES_DIYE',
+        'CHANGES_HO_GAYE',
+        'PROJECT_CLOSE'
+      ];
+    }
+
+    function isValidShootDuration(dur) {
+      return dur in ['HALF_DAY', 'FULL_DAY'];
+    }
+
+    function isValidShootStyle(style) {
+      return style in ['CANDID', 'TRADITIONAL', 'CANDID_TRAD'];
+    }
+
+    function isOptionalPaymentCategory(data) {
+      return !('category' in data) || data.category == null || data.category in ['EDITING', 'SHOOT'];
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+        isRequiredString(data, 'displayName', 1, 120) &&
+        isRequiredString(data, 'email', 3, 200) &&
+        isOptionalString(data, 'photoUrl', 1000) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTrackerProject(data, userId) {
+      return data.userId == userId &&
+        isRequiredString(data, 'client', 1, 160) &&
+        isRequiredString(data, 'projectName', 1, 200) &&
+        isOptionalString(data, 'workType', 120) &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 10000 &&
+        isNonNegativeNumber(data.amount) &&
+        isRequiredString(data, 'editDate', 1, 40) &&
+        isOptionalString(data, 'editedDate', 40) &&
+        isOptionalString(data, 'editedAt', 40) &&
+        isOptionalString(data, 'sentToClientAt', 40) &&
+        isOptionalString(data, 'changesRequestedAt', 40) &&
+        isOptionalString(data, 'changesDoneAt', 40) &&
+        isOptionalString(data, 'closedAt', 40) &&
+        isOptionalString(data, 'driveNumber', 120) &&
+        isOptionalString(data, 'notes', 2000) &&
+        isValidTrackerStatus(data.status) &&
+        data.history is list && data.history.size() <= 100 &&
+        (data.history.size() == 0 || data.history[0] is map) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTrackerShoot(data, userId) {
+      return data.userId == userId &&
+        isRequiredString(data, 'client', 1, 160) &&
+        isRequiredString(data, 'functionName', 1, 160) &&
+        isRequiredString(data, 'shootDate', 1, 40) &&
+        isNonNegativeNumber(data.amount) &&
+        isValidShootDuration(data.duration) &&
+        isValidShootStyle(data.style) &&
+        isOptionalString(data, 'venue', 200) &&
+        isOptionalString(data, 'notes', 2000) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTrackerPayment(data, userId) {
+      return data.userId == userId &&
+        isPositiveNumber(data.amount) &&
+        isRequiredString(data, 'date', 1, 40) &&
+        isOptionalString(data, 'note', 1000) &&
+        isOptionalPaymentCategory(data) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivacyLockSettings(data, userId) {
+      return data.userId == userId &&
+        isOptionalString(data, 'pinHash', 128) &&
+        data.biometricEnabled is bool &&
+        data.autoLockSeconds is int && data.autoLockSeconds >= 10 && data.autoLockSeconds <= 3600 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // User-Scoped Collections
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) &&
+          incoming().keys().hasAll([
+            'userId', 'client', 'projectName', 'quantity',
+            'amount', 'editDate', 'status', 'history', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'client', 'projectName', 'workType', 'quantity',
+            'amount', 'editDate', 'editedDate', 'editedAt', 'sentToClientAt',
+            'changesRequestedAt', 'changesDoneAt', 'closedAt',
+            'driveNumber', 'notes', 'status', 'history',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidTrackerProject(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(projectId) &&
+          isValidTrackerProject(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'client', 'projectName', 'workType', 'quantity',
+            'amount', 'editDate', 'editedDate', 'editedAt', 'sentToClientAt',
+            'changesRequestedAt', 'changesDoneAt', 'closedAt',
+            'driveNumber', 'notes', 'status', 'history',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+
+      match /shoots/{shootId} {
+        allow get: if isOwner(userId) && isValidId(shootId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(shootId) &&
+          incoming().keys().hasAll([
+            'userId', 'client', 'functionName', 'shootDate',
+            'amount', 'duration', 'style', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'client', 'functionName', 'shootDate',
+            'amount', 'duration', 'style', 'venue', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidTrackerShoot(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(shootId) &&
+          isValidTrackerShoot(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'client', 'functionName', 'shootDate',
+            'amount', 'duration', 'style', 'venue', 'notes',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(shootId);
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isOwner(userId) && isValidId(paymentId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(paymentId) &&
+          incoming().keys().hasAll(['userId', 'amount', 'date', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'amount', 'date', 'note', 'category', 'createdAt', 'updatedAt']) &&
+          isValidTrackerPayment(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(paymentId) &&
+          isValidTrackerPayment(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'date', 'note', 'category', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(paymentId);
+      }
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(settingId) &&
+          incoming().keys().hasAll(['userId', 'biometricEnabled', 'autoLockSeconds', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'pinHash', 'biometricEnabled', 'autoLockSeconds', 'createdAt', 'updatedAt']) &&
+          isValidPrivacyLockSettings(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(settingId) &&
+          isValidPrivacyLockSettings(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'biometricEnabled', 'autoLockSeconds', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
+    }
+  }
+}
