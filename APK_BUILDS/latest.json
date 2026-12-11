@@ -1,12 +1,12 @@
 {
   "packageName": "com.aistudio.samygrapher.kxrmvq",
-  "versionCode": 11,
-  "buildNumber": 11,
-  "versionName": "1.10",
-  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v11.apk",
-  "apkSize": 27441972,
-  "apkSha256": "f99b827fa130447b9b435366d448f571cc68b217adbb777bf95e28d1ff683c17",
+  "versionCode": 12,
+  "buildNumber": 12,
+  "versionName": "1.11",
+  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v12.apk",
+  "apkSize": 27474740,
+  "apkSha256": "18a83b9a62bb2a8061bb9c0e69cd3b2febfad11707804ab66695104b8239a569",
   "signingCertSha256": "d8df06eb1b6bb364c0f647e3aeb4c780a9c9ec82c09625641893fcb9f7a706cd",
-  "releaseNotes": "Added persistent top-bar update icon with badge, fixed APK byte-size mismatch root cause, and hardened exact byte-count & GitHub release verification.",
-  "releaseDate": "2026-12-11T22:20:23Z"
+  "releaseNotes": "Upgraded project-wise WhatsApp Delivery with Google Drive Link and Direct Video (Reel) modes, reusable built-in & custom templates, and Final Approval message workflow.",
+  "releaseDate": "2026-12-11T22:39:21Z"
 }
