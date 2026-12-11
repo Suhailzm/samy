@@ -131,6 +131,18 @@
         escapeHtml(p.nextActionLabel) +
         "</button>";
     }
+    if (p.status === "EDITED") {
+      actionsHtml +=
+        '<button type="button" class="btn wa-green" data-action="wa-send-client" data-id="' + escapeHtml(p.id) + '">' +
+        "Send via WA" +
+        "</button>";
+    }
+    if (p.status === "CLIENT_NE_CHANGES_DIYE") {
+      actionsHtml +=
+        '<button type="button" class="btn soft-orange" data-action="wa-quick-changes-done" data-id="' + escapeHtml(p.id) + '">' +
+        "Changes Ho Gaye (Now)" +
+        "</button>";
+    }
     if (p.canDirectClose) {
       actionsHtml +=
         '<button type="button" class="btn soft-orange" data-action="workflow-direct-close" data-id="' + escapeHtml(p.id) + '">' +
@@ -176,6 +188,7 @@
       (actionsHtml ? '<div class="card-actions">' + actionsHtml + "</div>" : "") +
       '<hr class="dashed-divider" />' +
       '<div class="card-actions" style="margin-top:0">' +
+      '  <button type="button" class="btn wa-outline" data-action="open-project-whatsapp" data-id="' + escapeHtml(p.id) + '">WhatsApp</button>' +
       '  <button type="button" class="btn" data-action="toggle-history" data-id="' + escapeHtml(p.id) + '">' +
       (histOpen ? "History chhupao" : "History (" + (p.history ? p.history.length : 0) + ")") +
       "  </button>" +
@@ -247,6 +260,7 @@
       '    <div class="account-name">' + escapeHtml(u.displayName || "Studio Owner") + "</div>" +
       '    <div class="account-email">' + escapeHtml(u.email || "") + "</div>" +
       "  </div>" +
+      '  <button type="button" class="account-menu-item" data-action="open-whatsapp-settings">&#128172; WhatsApp Business</button>' +
       '  <button type="button" class="account-menu-item" data-action="open-lock-settings">&#128274; Lock Settings</button>' +
       '  <button type="button" class="account-menu-item danger" data-action="sign-out">&#8618; Sign Out</button>' +
       "</div>";
@@ -366,6 +380,7 @@
       '    <p class="brand-subtitle">' + (state.amountsUnlocked ? "Amounts visible &bull; Auto-lock on" : "Amounts hidden") + "</p>" +
       "  </div>" +
       '  <div class="header-actions">' +
+      '    <button type="button" class="icon-btn wa-header-btn" data-action="open-whatsapp-settings" aria-label="WhatsApp Business Automation">&#128172;</button>' +
       '    <button type="button" class="icon-btn' + (state.amountsUnlocked ? " unlocked" : "") + '" data-action="toggle-lock" aria-label="Toggle amounts visibility">' +
       (state.amountsUnlocked ? "&#128065;" : "&#128274;") +
       "    </button>" +
@@ -1289,6 +1304,27 @@
     }
     if (action === "wipe-all-data") {
       if (native()) native().openWipeAllData();
+      return;
+    }
+    if (action === "open-whatsapp-settings") {
+      accountMenuOpen = false;
+      renderAccountMenu();
+      if (native() && native().openWhatsAppSettings) native().openWhatsAppSettings();
+      return;
+    }
+    if (action === "open-project-whatsapp") {
+      var waPid = target.getAttribute("data-id") || "";
+      if (waPid && native() && native().openProjectWhatsApp) native().openProjectWhatsApp(waPid);
+      return;
+    }
+    if (action === "wa-send-client") {
+      var sendPid = target.getAttribute("data-id") || "";
+      if (sendPid && native() && native().sendProjectToClientWhatsApp) native().sendProjectToClientWhatsApp(sendPid);
+      return;
+    }
+    if (action === "wa-quick-changes-done") {
+      var donePid = target.getAttribute("data-id") || "";
+      if (donePid && native() && native().quickMarkChangesDone) native().quickMarkChangesDone(donePid);
       return;
     }
   });

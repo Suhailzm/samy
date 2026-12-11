@@ -24,6 +24,10 @@ class SamygrapherWebBridge(
     private val onOpenLockSettingsDialog: () -> Unit,
     private val onOpenWipeAllDataDialog: () -> Unit,
     private val onOpenInvoiceDialog: () -> Unit = {},
+    private val onOpenWhatsAppSettings: () -> Unit = {},
+    private val onOpenProjectWhatsApp: (String) -> Unit = {},
+    private val onSendProjectToClientWhatsApp: (String) -> Unit = {},
+    private val onQuickChangesDone: (String) -> Unit = {},
     private val onCopyToClipboard: (String) -> Unit,
     private val onSignOutClick: () -> Unit,
     private val onActionCompleted: (String) -> Unit,
@@ -116,6 +120,44 @@ class SamygrapherWebBridge(
         onMain {
             viewModel.recordUserActivity()
             onOpenInvoiceDialog()
+        }
+    }
+
+    @JavascriptInterface
+    fun openWhatsAppSettings() {
+        onMain {
+            viewModel.recordUserActivity()
+            onOpenWhatsAppSettings()
+        }
+    }
+
+    @JavascriptInterface
+    fun openProjectWhatsApp(projectId: String?) {
+        val cleanId = projectId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return
+        onMain {
+            viewModel.recordUserActivity()
+            onOpenProjectWhatsApp(cleanId)
+        }
+    }
+
+    @JavascriptInterface
+    fun sendProjectToClientWhatsApp(projectId: String?) {
+        val cleanId = projectId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return
+        onMain {
+            viewModel.recordUserActivity()
+            onSendProjectToClientWhatsApp(cleanId)
+        }
+    }
+
+    @JavascriptInterface
+    fun quickMarkChangesDone(projectId: String?) {
+        val cleanId = projectId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return
+        onMain {
+            viewModel.recordUserActivity()
+            onQuickChangesDone(cleanId)
         }
     }
 

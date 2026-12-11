@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Samygrapher</string>
+    <string name="whatsapp_listener_label">SAMYGRAPHER WhatsApp Assistant</string>
 </resources>

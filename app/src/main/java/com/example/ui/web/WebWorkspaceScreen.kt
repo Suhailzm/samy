@@ -16,6 +16,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.*
@@ -32,6 +33,9 @@ import com.example.ui.screens.TrackerHomeScreen
 import com.example.ui.screens.UnlockAmountsDialog
 import com.example.ui.screens.WipeAllDataDialog
 import com.example.ui.theme.TrackerColors
+import com.example.ui.whatsapp.WhatsAppAutomationOverlays
+import com.example.ui.whatsapp.WhatsAppSuggestionBanner
+import com.example.ui.whatsapp.rememberWhatsAppAutomationController
 import com.example.viewmodel.TrackerUiState
 import com.example.viewmodel.TrackerViewModel
 import com.example.webupdate.BundleSource
@@ -135,6 +139,11 @@ fun WebWorkspaceScreen(
     var wipeErrorText by remember { mutableStateOf<String?>(null) }
     var showInvoiceDialog by remember { mutableStateOf(false) }
     var pendingOpenInvoiceAfterUnlock by remember { mutableStateOf(false) }
+
+    val (whatsAppController, whatsAppSuggestions) = rememberWhatsAppAutomationController(
+        userId = currentUser.uid,
+        viewModel = viewModel
+    )
 
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
@@ -254,6 +263,16 @@ fun WebWorkspaceScreen(
                     showInvoiceDialog = true
                 }
             },
+            onOpenWhatsAppSettings = { whatsAppController.openSettings() },
+            onOpenProjectWhatsApp = { projectId -> whatsAppController.openProjectActionsById(projectId) },
+            onSendProjectToClientWhatsApp = { projectId ->
+                val proj = viewModel.uiState.value.projects.firstOrNull { it.id == projectId }
+                if (proj != null) whatsAppController.sendProjectToClientViaWhatsApp(proj)
+            },
+            onQuickChangesDone = { projectId ->
+                val proj = viewModel.uiState.value.projects.firstOrNull { it.id == projectId }
+                if (proj != null) whatsAppController.quickMarkChangesDone(proj)
+            },
             onCopyToClipboard = { json -> clipboardManager.setText(AnnotatedString(json)) },
             onSignOutClick = onSignOutClick,
             onActionCompleted = notifyWebAction,
@@ -320,16 +339,28 @@ fun WebWorkspaceScreen(
         }
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(c.pageBackground)
             .imePadding()
             .testTag("samygrapher_web_workspace")
     ) {
-        key(bundleState.webViewInstanceKey) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
+        if (whatsAppSuggestions.isNotEmpty()) {
+            WhatsAppSuggestionBanner(
+                suggestions = whatsAppSuggestions,
+                onReviewSuggestion = { suggestion ->
+                    whatsAppController.activeSuggestionForReview = suggestion
+                },
+                onDismissSuggestion = { suggestion ->
+                    whatsAppController.dismissSuggestion(suggestion)
+                }
+            )
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+            key(bundleState.webViewInstanceKey) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     val initialLive = bundleStateHolder.value
                     val initialTag = "${initialLive.activeBundle.source.name}:${initialLive.activeBundle.version}:${initialLive.reloadNonce}"
@@ -455,7 +486,16 @@ fun WebWorkspaceScreen(
                 }
             )
         }
+        }
     }
+
+    // Native Compose WhatsApp Business Smart Automation Dialogs
+    WhatsAppAutomationOverlays(
+        controller = whatsAppController,
+        suggestions = whatsAppSuggestions,
+        state = state,
+        isSubmitting = isSubmitting
+    )
 
     // Native Security Dialogs (Fingerprint / SHA-256 PIN / Two-Step Wipe All Data)
     if (showUnlockDialog) {

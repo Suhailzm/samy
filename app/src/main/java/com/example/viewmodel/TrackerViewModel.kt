@@ -560,6 +560,7 @@ class TrackerViewModel(
         request: WorkflowTransitionRequest,
         selectedDateIso: String,
         selectedTime24: String,
+        allowAdditionalChangeRound: Boolean = false,
         onDone: () -> Unit
     ) {
         val updated = FormatUtils.applyWorkflowTransition(
@@ -567,7 +568,8 @@ class TrackerViewModel(
             targetStage = request.targetStage,
             selectedDateIso = selectedDateIso,
             selectedTime24 = selectedTime24,
-            isDirectClose = request.isDirectClose
+            isDirectClose = request.isDirectClose,
+            allowAdditionalChangeRound = allowAdditionalChangeRound
         ) ?: run {
             onDone()
             return

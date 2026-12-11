@@ -434,10 +434,14 @@ object FormatUtils {
         targetStage: ProjectStage,
         selectedDateIso: String,
         selectedTime24: String,
-        isDirectClose: Boolean = false
+        isDirectClose: Boolean = false,
+        allowAdditionalChangeRound: Boolean = false
     ): TrackerProject? {
         val current = project.stageEnum()
-        if (current == targetStage) return null
+        val isExtraChangeRound = allowAdditionalChangeRound &&
+            current == ProjectStage.CLIENT_NE_CHANGES_DIYE &&
+            targetStage == ProjectStage.CLIENT_NE_CHANGES_DIYE
+        if (current == targetStage && !isExtraChangeRound) return null
 
         val cleanDate = selectedDateIso.trim().takeIf { isValidIsoDate(it) } ?: todayIso()
         val parsedTime = parseTime24(selectedTime24)
@@ -449,10 +453,35 @@ object FormatUtils {
         val eventAt = combineDateAndTimeIso(cleanDate, cleanTime)
         val displayTimestamp = formatDateTimeDisplay(eventAt)
 
-        val actionLabel = if (isDirectClose) "Seedha close (no changes)" else targetStage.label
+        val changeRoundNumber = when (targetStage) {
+            ProjectStage.CLIENT_NE_CHANGES_DIYE -> {
+                project.history.count {
+                    it.toStage.equals(ProjectStage.CLIENT_NE_CHANGES_DIYE.name, ignoreCase = true) &&
+                        !it.action.startsWith("Pichhla step", ignoreCase = true)
+                } + 1
+            }
+            ProjectStage.CHANGES_HO_GAYE -> {
+                project.history.count {
+                    it.toStage.equals(ProjectStage.CHANGES_HO_GAYE.name, ignoreCase = true) &&
+                        !it.action.startsWith("Pichhla step", ignoreCase = true)
+                } + 1
+            }
+            else -> 0
+        }
+
+        val actionLabel = when {
+            isDirectClose -> "Seedha close (no changes)"
+            targetStage == ProjectStage.CLIENT_NE_CHANGES_DIYE && changeRoundNumber > 1 ->
+                "${targetStage.label} (Round $changeRoundNumber)"
+            targetStage == ProjectStage.CHANGES_HO_GAYE && changeRoundNumber > 1 ->
+                "${targetStage.label} (Round $changeRoundNumber)"
+            else -> targetStage.label
+        }
         val noteText = when {
             isDirectClose -> "${current.label} → Project close"
             targetStage == ProjectStage.EDITED -> "Editing complete"
+            isExtraChangeRound -> "Additional change round #$changeRoundNumber"
+            changeRoundNumber > 1 -> "Round #$changeRoundNumber • ${current.label} → ${targetStage.label}"
             else -> "${current.label} → ${targetStage.label}"
         }
 
