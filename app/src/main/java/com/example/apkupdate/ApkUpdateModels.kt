@@ -23,7 +23,8 @@ object ApkUpdateConfig {
     const val DEFAULT_GITHUB_APK_RAW_BASE: String =
         "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/"
     const val MAX_MANIFEST_BYTES: Int = 256 * 1024
-    const val MAX_APK_BYTES: Long = 250L * 1024L * 1024L
+    const val DEFAULT_MAX_APK_BYTES: Long = 150L * 1024L * 1024L
+    const val MAX_APK_BYTES: Long = DEFAULT_MAX_APK_BYTES
     const val FOREGROUND_CHECK_THROTTLE_MS: Long = 15L * 60L * 1000L
 
     /**
@@ -261,7 +262,8 @@ object ApkUpdateValidator {
         rawJson: String,
         expectedPackageName: String,
         pinnedPublicKeyRaw: String,
-        manifestSourceUrl: String = ""
+        manifestSourceUrl: String = "",
+        maxApkBytes: Long = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES
     ): ApkUpdateManifest {
         val root = JSONObject(rawJson.trim())
         val packageName = root.optString("packageName", "").trim()
@@ -291,9 +293,10 @@ object ApkUpdateValidator {
         require(apkSha256.isNotEmpty() && SHA256_REGEX.matches(apkSha256)) {
             "Update manifest must include a valid 64-character APK SHA-256 checksum."
         }
+        val effectiveMaxBytes = maxApkBytes.coerceAtLeast(1L)
         if (apkSize != 0L) {
-            require(apkSize in 1L..ApkUpdateConfig.MAX_APK_BYTES) {
-                "Invalid APK size in manifest: $apkSize"
+            require(apkSize in 1L..effectiveMaxBytes) {
+                "Invalid APK size in manifest: $apkSize bytes (allowed maximum: $effectiveMaxBytes bytes)."
             }
         }
         if (signingCertSha256.isNotEmpty()) {
@@ -339,10 +342,69 @@ object ApkUpdateValidator {
         return manifest
     }
 
-    fun verifyDownloadedApkFile(file: File, manifest: ApkUpdateManifest): Boolean {
-        if (!file.isFile || file.length() <= 0L) return false
-        if (manifest.apkSha256.isBlank() || !SHA256_REGEX.matches(manifest.apkSha256)) return false
-        if (manifest.apkSize > 0L && file.length() != manifest.apkSize) return false
-        return sha256Hex(file).equals(manifest.apkSha256, ignoreCase = true)
+    /**
+     * Checks whether the initial bytes of a downloaded file match the ZIP/APK local file header
+     * (`PK\x03\x04`) and are not an HTML/XML webpage.
+     */
+    fun isValidApkHeaderBytes(prefix: ByteArray, length: Int = prefix.size): Boolean {
+        if (length < 4 || prefix.size < 4) return false
+        return prefix[0] == 0x50.toByte() &&
+            prefix[1] == 0x4B.toByte() &&
+            prefix[2] == 0x03.toByte() &&
+            prefix[3] == 0x04.toByte()
     }
+
+    fun looksLikeHtmlPrefix(prefix: ByteArray, length: Int = prefix.size): Boolean {
+        val sampleLen = minOf(length, prefix.size, 256)
+        if (sampleLen <= 0) return false
+        val head = String(prefix, 0, sampleLen, Charsets.UTF_8).trimStart().lowercase()
+        return head.startsWith("<!doctype html") ||
+            head.startsWith("<html") ||
+            head.startsWith("<head") ||
+            head.startsWith("<?xml")
+    }
+
+    fun formatBytesAsMb(bytes: Long): String {
+        val mb = bytes.toDouble() / (1024.0 * 1024.0)
+        return String.format(java.util.Locale.US, "%.1f MB", mb)
+    }
+
+    /**
+     * Validates final downloaded file size (against configurable [maxApkBytes] and optional manifest
+     * `apkSize`) and SHA-256 checksum. Returns `null` when valid, or a clear user-facing error reason.
+     */
+    fun validateDownloadedApkFile(
+        file: File,
+        manifest: ApkUpdateManifest,
+        maxApkBytes: Long = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES
+    ): String? {
+        if (!file.isFile) {
+            return "Downloaded APK file is missing. Please retry."
+        }
+        val actualLength = file.length()
+        if (actualLength <= 0L) {
+            return "Downloaded APK file is empty. Please retry."
+        }
+        val effectiveMaxBytes = maxApkBytes.coerceAtLeast(1L)
+        if (actualLength > effectiveMaxBytes) {
+            return "Downloaded APK (${formatBytesAsMb(actualLength)}) exceeded maximum allowed size (${formatBytesAsMb(effectiveMaxBytes)})."
+        }
+        if (manifest.apkSha256.isBlank() || !SHA256_REGEX.matches(manifest.apkSha256)) {
+            return "Update manifest is missing a valid SHA-256 checksum."
+        }
+        if (manifest.apkSize > 0L && actualLength != manifest.apkSize) {
+            return "Downloaded APK size (${formatBytesAsMb(actualLength)}) did not match expected size (${formatBytesAsMb(manifest.apkSize)}). Incomplete file discarded."
+        }
+        val actualSha256 = sha256Hex(file)
+        if (!actualSha256.equals(manifest.apkSha256, ignoreCase = true)) {
+            return "Downloaded APK SHA-256 checksum verification failed. Corrupted file discarded."
+        }
+        return null
+    }
+
+    fun verifyDownloadedApkFile(
+        file: File,
+        manifest: ApkUpdateManifest,
+        maxApkBytes: Long = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES
+    ): Boolean = validateDownloadedApkFile(file, manifest, maxApkBytes) == null
 }

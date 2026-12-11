@@ -139,23 +139,38 @@ fun ApkUpdateDialog(
 
                 when (state) {
                     is ApkUpdateDialogState.Downloading -> {
-                        val total = state.totalBytes.coerceAtLeast(1L)
-                        val fraction = (state.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                        val percent = (fraction * 100f).toInt()
+                        val hasKnownTotal = state.totalBytes > 0L
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LinearProgressIndicator(
-                                progress = { fraction },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("apk_update_progress"),
-                                color = c.orangePrimary,
-                                trackColor = c.surfaceSoft
-                            )
-                            Text(
-                                text = "Downloading & verifying... $percent% (${formatMegabytes(state.downloadedBytes)} / ${formatMegabytes(total)})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.inkSecondary
-                            )
+                            if (hasKnownTotal) {
+                                val fraction = (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                val percent = (fraction * 100f).toInt()
+                                LinearProgressIndicator(
+                                    progress = { fraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("apk_update_progress"),
+                                    color = c.orangePrimary,
+                                    trackColor = c.surfaceSoft
+                                )
+                                Text(
+                                    text = "Downloading & verifying... $percent% (${formatMegabytes(state.downloadedBytes)} / ${formatMegabytes(state.totalBytes)})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.inkSecondary
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("apk_update_progress"),
+                                    color = c.orangePrimary,
+                                    trackColor = c.surfaceSoft
+                                )
+                                Text(
+                                    text = "Downloading & verifying... (${formatMegabytes(state.downloadedBytes)} downloaded)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.inkSecondary
+                                )
+                            }
                         }
                     }
 

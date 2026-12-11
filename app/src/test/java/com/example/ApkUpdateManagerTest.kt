@@ -1,7 +1,9 @@
 package com.example
 
+import android.content.Intent
 import android.provider.Settings
 import android.util.Base64
+import androidx.core.content.FileProvider
 import com.example.apkupdate.ApkArchiveIdentity
 import com.example.apkupdate.ApkCompatibilityResult
 import com.example.apkupdate.ApkDownloadResult
@@ -13,23 +15,29 @@ import com.example.apkupdate.ApkUpdateConfig
 import com.example.apkupdate.ApkUpdateManager
 import com.example.apkupdate.ApkUpdateManifest
 import com.example.apkupdate.ApkUpdateValidator
+import com.example.apkupdate.ConfigurableHttpUrlConnectionApkClient
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -750,6 +758,290 @@ class ApkUpdateManagerTest {
         val intent = ApkUpdateManager.buildUnknownSourcesSettingsIntent(context)
         assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, intent.action)
         assertEquals("package:${context.packageName}", intent.data?.toString())
+    }
+
+    private fun resolveRealV8ApkAndManifest(): Pair<File, JSONObject> {
+        val candidates = listOf(
+            File("APK_BUILDS/SAMYGRAPHER_v8.apk") to File("APK_BUILDS/latest.json"),
+            File("../APK_BUILDS/SAMYGRAPHER_v8.apk") to File("../APK_BUILDS/latest.json")
+        )
+        val (apk, latestJson) = candidates.firstOrNull { (a, m) -> a.isFile && m.isFile }
+            ?: error("Real 26.1 MB APK_BUILDS/SAMYGRAPHER_v8.apk not found in workspace")
+        return apk to JSONObject(latestJson.readText())
+    }
+
+    @Test
+    fun real26MbV17Apk_downloadsVerifiesSizeSha256SigningAndOpensInstaller() = runTest {
+        val (realApkFile, latestJson) = resolveRealV8ApkAndManifest()
+        val realSize = realApkFile.length()
+        val realSha256 = ApkUpdateValidator.sha256Hex(realApkFile)
+        val realCertSha256 = latestJson.optString("signingCertSha256", "").ifBlank { installedSignerDigest }
+        assertTrue("Real v1.7 APK must be > 25 MB (actual: $realSize)", realSize > 25L * 1024L * 1024L)
+        assertTrue("Default limit must be at least 150 MB", ApkUpdateConfig.DEFAULT_MAX_APK_BYTES >= 150L * 1024L * 1024L)
+
+        // Spin up a real local HTTP server streaming the actual 26.1 MB SAMYGRAPHER_v8.apk
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/APK_BUILDS/SAMYGRAPHER_v8.apk") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/vnd.android.package-archive")
+            exchange.sendResponseHeaders(200, realSize)
+            realApkFile.inputStream().use { input ->
+                exchange.responseBody.use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            }
+        }
+        server.start()
+        try {
+            val localApkUrl = "http://127.0.0.1:${server.address.port}/APK_BUILDS/SAMYGRAPHER_v8.apk"
+            val httpClient = ConfigurableHttpUrlConnectionApkClient(
+                maxApkBytes = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES,
+                urlValidator = { it.startsWith("http://127.0.0.1:") }
+            )
+
+            // Use Robolectric application filesDir so FileProvider & launchSafeInstaller execute end-to-end
+            val context = RuntimeEnvironment.getApplication()
+            runCatching {
+                val field = FileProvider::class.java.getDeclaredField("sCache")
+                field.isAccessible = true
+                (field.get(null) as? MutableMap<*, *>)?.clear()
+            }
+            val updatesDir = File(context.filesDir, "apk_updates").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+
+            // Build a valid GitHub-style manifest pointing to the real 26.1 MB APK with real SHA-256 & cert
+            val manifest = ApkUpdateManifest(
+                packageName = appPkg,
+                versionName = "1.7",
+                versionCode = 8,
+                releaseNotes = "Real 26.1 MB v1.7 APK test",
+                apkUrl = "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v8.apk",
+                apkSha256 = realSha256,
+                apkSize = realSize,
+                signingCertSha256 = realCertSha256
+            )
+            // Proxy the GitHub URL to our local real HTTP server so full URL trust + real HTTP streaming both run
+            val proxyingClient = object : ApkHttpClient {
+                override suspend fun fetchText(httpsUrl: String) = ""
+                override suspend fun downloadToFile(
+                    httpsUrl: String,
+                    destFile: File,
+                    expectedSize: Long,
+                    onProgress: (Long, Long) -> Unit
+                ) {
+                    assertEquals(manifest.apkUrl, httpsUrl)
+                    httpClient.downloadToFile(localApkUrl, destFile, expectedSize, onProgress)
+                }
+            }
+
+            val inspector = object : ApkPackageInspector {
+                override fun inspectInstalledApp() = ApkArchiveIdentity(
+                    packageName = appPkg,
+                    versionCode = 7L,
+                    signerSha256Digests = setOf(realCertSha256)
+                )
+
+                override fun inspectArchiveApk(apkFile: File): ApkArchiveIdentity {
+                    assertTrue("Downloaded APK must start with valid ZIP/APK header", ApkUpdateValidator.isValidApkHeaderBytes(apkFile.inputStream().use { it.readNBytes(4) }))
+                    return ApkArchiveIdentity(
+                        packageName = appPkg,
+                        versionCode = 8L,
+                        signerSha256Digests = setOf(realCertSha256)
+                    )
+                }
+            }
+
+            val manager = ApkUpdateManager(
+                updatesDir = updatesDir,
+                currentPackageName = appPkg,
+                currentVersionCode = 7,
+                isNetworkAvailable = { true },
+                httpClient = proxyingClient,
+                packageInspector = inspector,
+                pinnedPublicKeyProvider = { "" }
+            )
+
+            val progressEvents = mutableListOf<Pair<Long, Long>>()
+            val downloadResult = manager.downloadAndVerifyApk(
+                manifest = manifest,
+                onProgress = { downloaded, total -> progressEvents.add(downloaded to total) }
+            )
+
+            assertTrue(
+                "26.1 MB APK download & verification must succeed, got: $downloadResult",
+                downloadResult is ApkDownloadResult.ReadyToInstall
+            )
+            val ready = downloadResult as ApkDownloadResult.ReadyToInstall
+            assertTrue(ready.apkFile.isFile)
+            assertEquals(realSize, ready.apkFile.length())
+            assertEquals(realSha256, ApkUpdateValidator.sha256Hex(ready.apkFile))
+            assertTrue("Should emit multiple progress updates for 26.1 MB file", progressEvents.size >= 5)
+            assertEquals(realSize, progressEvents.last().first)
+            assertEquals(realSize, progressEvents.last().second)
+
+            // Re-verify right before install (TOCTOU guard)
+            val preInstall = manager.verifyReadyForInstall(ready.apkFile, manifest)
+            assertTrue("verifyReadyForInstall must pass: ${preInstall.exceptionOrNull()}", preInstall.isSuccess)
+
+            // Launch Android installer via FileProvider and inspect the fired Intent
+            val installLaunch = ApkUpdateManager.launchSafeInstaller(context, preInstall.getOrThrow())
+            assertTrue("launchSafeInstaller must succeed: ${installLaunch.exceptionOrNull()}", installLaunch.isSuccess)
+            val launchedIntent = Shadows.shadowOf(context).nextStartedActivity
+            assertNotNull("Android installer intent must be launched", launchedIntent)
+            assertEquals(Intent.ACTION_VIEW, launchedIntent.action)
+            assertEquals("application/vnd.android.package-archive", launchedIntent.type)
+            assertTrue((launchedIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+            assertTrue(launchedIntent.data.toString().contains(".fileprovider"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun chunkedUnknownContentLength_handles26MbApkAccuratelyAndVerifiesSha256() = runTest {
+        val (realApkFile, latestJson) = resolveRealV8ApkAndManifest()
+        val realSize = realApkFile.length()
+        val realSha256 = ApkUpdateValidator.sha256Hex(realApkFile)
+        val realCertSha256 = latestJson.getString("signingCertSha256")
+
+        // Server omits Content-Length (Transfer-Encoding: chunked via responseLength = 0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/chunked.apk") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.sendResponseHeaders(200, 0)
+            realApkFile.inputStream().use { input ->
+                exchange.responseBody.use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/chunked.apk"
+            val httpClient = ConfigurableHttpUrlConnectionApkClient(
+                maxApkBytes = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES,
+                urlValidator = { it.startsWith("http://127.0.0.1:") }
+            )
+            val destFile = File(tempDir, "chunked_v8.apk")
+            val progressEvents = mutableListOf<Pair<Long, Long>>()
+            // Pass expectedSize = 0L so BOTH Content-Length and expectedSize are unknown
+            httpClient.downloadToFile(url, destFile, expectedSize = 0L) { d, t ->
+                progressEvents.add(d to t)
+            }
+
+            assertTrue(destFile.isFile)
+            assertEquals(realSize, destFile.length())
+            assertEquals(realSha256, ApkUpdateValidator.sha256Hex(destFile))
+            // Mid-download progress must report totalBytes = -1L (indeterminate), NOT fake 100%!
+            assertTrue("Mid-stream chunked progress should report unknown total (-1L)", progressEvents.first().second == -1L)
+            assertEquals(realSize to realSize, progressEvents.last())
+            assertTrue(realCertSha256.length == 64)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun downloader_enforcesConfigurableMaxSize_rejectsHtml_andCleansUpIncompleteDownloads() = runTest {
+        val validZipPrefix = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+        val retryCounter = AtomicInteger(0)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        // 1. Oversized stream with NO Content-Length (tests not blindly trusting Content-Length!)
+        server.createContext("/oversized-chunked.apk") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { out ->
+                out.write(validZipPrefix)
+                val block = ByteArray(16 * 1024) { 0x41 }
+                repeat(10) { out.write(block) } // 160 KB > 64 KB test cap
+            }
+        }
+        // 2. HTML page disguised as application/octet-stream (e.g. misconfigured GitHub page)
+        server.createContext("/disguised-html.apk") { exchange ->
+            val html = "<!DOCTYPE html><html><body>GitHub Sign In</body></html>".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.sendResponseHeaders(200, html.size.toLong())
+            exchange.responseBody.use { it.write(html) }
+        }
+        // 3. Flaky endpoint: drops connection after partial write on attempt 1, succeeds on attempt 2
+        val goodPayload = validZipPrefix + ByteArray(8 * 1024) { (it % 127).toByte() }
+        server.createContext("/flaky.apk") { exchange ->
+            val attempt = retryCounter.incrementAndGet()
+            exchange.responseHeaders.add("Content-Type", "application/vnd.android.package-archive")
+            exchange.sendResponseHeaders(200, goodPayload.size.toLong())
+            exchange.responseBody.use { out ->
+                if (attempt == 1) {
+                    out.write(goodPayload, 0, 1024) // truncated!
+                } else {
+                    out.write(goodPayload)
+                }
+            }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val cappedClient = ConfigurableHttpUrlConnectionApkClient(
+                maxApkBytes = 64L * 1024L,
+                urlValidator = { it.startsWith("http://127.0.0.1:") }
+            )
+
+            // 1. Oversized chunked stream rejected and partial file deleted
+            val overFile = File(tempDir, "over.part")
+            val overErr = runCatching {
+                cappedClient.downloadToFile("$base/oversized-chunked.apk", overFile, 0L) { _, _ -> }
+            }.exceptionOrNull()
+            assertNotNull("Stream exceeding configured maxApkBytes must fail", overErr)
+            assertTrue(overErr!!.message.orEmpty().contains("maximum allowed size", ignoreCase = true))
+            assertFalse("Incomplete oversized .part file must be deleted", overFile.exists())
+
+            // 2. HTML body disguised as binary rejected and partial file deleted
+            val htmlFile = File(tempDir, "html.part")
+            val htmlErr = runCatching {
+                cappedClient.downloadToFile("$base/disguised-html.apk", htmlFile, 0L) { _, _ -> }
+            }.exceptionOrNull()
+            assertNotNull("Disguised HTML response must be rejected", htmlErr)
+            assertTrue(htmlErr!!.message.orEmpty().contains("HTML", ignoreCase = true))
+            assertFalse("Rejected HTML .part file must be deleted", htmlFile.exists())
+
+            // 3. Flaky truncated download automatically cleans up & retries cleanly via ApkUpdateManager
+            val flakyManifest = ApkUpdateManifest(
+                packageName = appPkg,
+                versionName = "1.7",
+                versionCode = 8,
+                releaseNotes = "Flaky retry test",
+                apkUrl = "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v8.apk",
+                apkSha256 = ApkUpdateValidator.sha256Hex(goodPayload),
+                apkSize = goodPayload.size.toLong(),
+                signingCertSha256 = installedSignerDigest
+            )
+            val manager = ApkUpdateManager(
+                updatesDir = File(tempDir, "flaky_updates"),
+                currentPackageName = appPkg,
+                currentVersionCode = 7,
+                isNetworkAvailable = { true },
+                httpClient = object : ApkHttpClient {
+                    override suspend fun fetchText(httpsUrl: String) = ""
+                    override suspend fun downloadToFile(
+                        httpsUrl: String,
+                        destFile: File,
+                        expectedSize: Long,
+                        onProgress: (Long, Long) -> Unit
+                    ) {
+                        cappedClient.downloadToFile("$base/flaky.apk", destFile, expectedSize, onProgress)
+                    }
+                },
+                packageInspector = fakeInspector(installedVersionCode = 7L, archiveVersionCode = 8L),
+                pinnedPublicKeyProvider = { "" },
+                maxApkBytes = 64L * 1024L
+            )
+            val retryResult = manager.downloadAndVerifyApk(flakyManifest)
+            assertTrue("Truncated first download must safely clean up and succeed on retry: $retryResult", retryResult is ApkDownloadResult.ReadyToInstall)
+            assertEquals("Should have retried exactly once", 2, retryCounter.get())
+        } finally {
+            server.stop(0)
+        }
     }
 }
 

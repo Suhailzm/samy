@@ -1,11 +1,11 @@
 {
   "packageName": "com.aistudio.samygrapher.kxrmvq",
-  "versionCode": 8,
-  "versionName": "1.7",
-  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v8.apk",
+  "versionCode": 9,
+  "versionName": "1.8",
+  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v9.apk",
   "apkSize": 27376021,
-  "apkSha256": "86ffb57b87b5c15b856175b13812f25de7298182ee5f4a675e69514235025720",
+  "apkSha256": "11b8f52c63d63cd0771ccac78b6b17f54cf2d190d956d6ccfc1cf055faa2cdef",
   "signingCertSha256": "d8df06eb1b6bb364c0f647e3aeb4c780a9c9ec82c09625641893fcb9f7a706cd",
-  "releaseNotes": "Fixed Editing Advance and Payment Accounting with carry-forward monthly and custom date range Opening/Closing reports.",
-  "releaseDate": "2026-12-11T21:27:50Z"
+  "releaseNotes": "Fixed in-app APK updater download size validation (150 MB configurable limit), unknown Content-Length handling, HTML response rejection, and automatic incomplete download cleanup/retry.",
+  "releaseDate": "2026-12-11T21:42:35Z"
 }

@@ -90,17 +90,29 @@ interface ApkHttpClient {
     )
 }
 
-object HttpUrlConnectionApkClient : ApkHttpClient {
-    private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 20_000
-    private const val MAX_REDIRECTS = 5
-    private const val USER_AGENT = "SAMYGRAPHER-Android-Updater"
+/**
+ * Thrown when a download fails due to a non-retryable validation error (e.g., HTML response,
+ * size limit exceeded, or blocked URL) so the updater surfaces the error immediately instead of
+ * wasting bandwidth retrying.
+ */
+class ApkDownloadValidationException(message: String) : IllegalStateException(message)
 
-    private fun openVerifiedHttpsConnection(initialUrl: String): HttpURLConnection {
+/**
+ * Thrown when a download is interrupted or truncated before reaching the expected Content-Length
+ * so the updater can safely clean up and retry once before reporting failure.
+ */
+class ApkDownloadIncompleteException(message: String) : java.io.IOException(message)
+
+open class ConfigurableHttpUrlConnectionApkClient(
+    private val maxApkBytes: Long = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES,
+    private val urlValidator: (String) -> Boolean = ApkUpdateValidator::isTrustedHttpsUrl
+) : ApkHttpClient {
+
+    private fun openVerifiedConnection(initialUrl: String, requestIdentityEncoding: Boolean = false): HttpURLConnection {
         var currentUrl = initialUrl
         for (redirectCount in 0..MAX_REDIRECTS) {
-            require(ApkUpdateValidator.isTrustedHttpsUrl(currentUrl)) {
-                "Blocked non-HTTPS or untrusted URL."
+            if (!urlValidator(currentUrl)) {
+                throw ApkDownloadValidationException("Blocked non-HTTPS or untrusted URL.")
             }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -111,28 +123,31 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
                 setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", "*/*")
+                if (requestIdentityEncoding) {
+                    setRequestProperty("Accept-Encoding", "identity")
+                }
             }
             val code = conn.responseCode
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val location = conn.getHeaderField("Location").orEmpty().trim()
                 conn.disconnect()
                 if (location.isEmpty() || redirectCount == MAX_REDIRECTS) {
-                    throw IllegalStateException("Too many or invalid redirects while fetching update.")
+                    throw ApkDownloadValidationException("Too many or invalid redirects while fetching update.")
                 }
                 currentUrl = URL(URL(currentUrl), location).toString()
                 continue
             }
             if (code !in 200..299) {
                 conn.disconnect()
-                throw IllegalStateException("Update server returned HTTP $code.")
+                throw java.io.IOException("Update server returned HTTP $code.")
             }
             return conn
         }
-        throw IllegalStateException("Redirect limit exceeded.")
+        throw ApkDownloadValidationException("Redirect limit exceeded.")
     }
 
     override suspend fun fetchText(httpsUrl: String): String = withContext(Dispatchers.IO) {
-        val conn = openVerifiedHttpsConnection(httpsUrl)
+        val conn = openVerifiedConnection(httpsUrl, requestIdentityEncoding = false)
         try {
             BufferedInputStream(conn.inputStream).use { input ->
                 val out = ByteArrayOutputStream()
@@ -143,7 +158,7 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
                     if (read <= 0) break
                     total += read
                     if (total > ApkUpdateConfig.MAX_MANIFEST_BYTES) {
-                        throw IllegalStateException("Manifest exceeded max allowed size.")
+                        throw ApkDownloadValidationException("Manifest exceeded max allowed size.")
                     }
                     out.write(buf, 0, read)
                 }
@@ -160,52 +175,145 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
         expectedSize: Long,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val conn = openVerifiedHttpsConnection(httpsUrl)
+        val effectiveMaxBytes = maxApkBytes.coerceAtLeast(1L)
+        val conn = openVerifiedConnection(httpsUrl, requestIdentityEncoding = true)
+        var completed = false
         try {
             val contentType = conn.contentType.orEmpty().lowercase()
-            if (contentType.contains("text/html")) {
-                throw IllegalStateException("Download link returned an HTML webpage instead of an APK file.")
+            if (contentType.contains("text/html") ||
+                contentType.contains("application/xhtml") ||
+                contentType.contains("text/xml")
+            ) {
+                throw ApkDownloadValidationException(
+                    "Download link returned an HTML webpage instead of an APK file."
+                )
             }
+
+            // Read server's Content-Length when available, validate against the configurable upper limit,
+            // but NEVER blindly trust it — actual streamed bytes are always tracked independently.
+            val headerContentLength = conn.contentLengthLong
+            if (headerContentLength > effectiveMaxBytes) {
+                throw ApkDownloadValidationException(
+                    "APK download size (${ApkUpdateValidator.formatBytesAsMb(headerContentLength)}) exceeds the maximum allowed limit (${ApkUpdateValidator.formatBytesAsMb(effectiveMaxBytes)})."
+                )
+            }
+
+            // Use a reliable denominator for progress; pass -1L when total size is genuinely unknown.
+            val progressTotalBytes: Long = when {
+                headerContentLength > 0L -> headerContentLength
+                expectedSize in 1L..effectiveMaxBytes -> expectedSize
+                else -> -1L
+            }
+
             destFile.parentFile?.mkdirs()
-            val maxAllowedBytes = if (expectedSize > 0L) {
-                minOf(expectedSize, ApkUpdateConfig.MAX_APK_BYTES)
-            } else {
-                ApkUpdateConfig.MAX_APK_BYTES
-            }
-            val reportedTotal = when {
-                expectedSize > 0L -> expectedSize
-                conn.contentLengthLong in 1L..ApkUpdateConfig.MAX_APK_BYTES -> conn.contentLengthLong
-                else -> 1L
-            }
-            BufferedInputStream(conn.inputStream).use { input ->
+            if (destFile.exists()) destFile.delete()
+
+            val headerProbe = ByteArray(64)
+            var headerProbeFilled = 0
+            var headerValidated = false
+            var downloaded = 0L
+            var lastReported = 0L
+
+            BufferedInputStream(conn.inputStream, STREAM_BUFFER_BYTES).use { input ->
                 FileOutputStream(destFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    var lastReported = 0L
+                    val buf = ByteArray(STREAM_BUFFER_BYTES)
                     while (true) {
                         val read = input.read(buf)
-                        if (read <= 0) break
-                        downloaded += read
-                        if (downloaded > maxAllowedBytes) {
-                            throw IllegalStateException("Downloaded APK exceeded allowed size.")
+                        if (read < 0) break
+                        if (read == 0) continue
+
+                        if (!headerValidated) {
+                            val toCopy = minOf(read, headerProbe.size - headerProbeFilled)
+                            System.arraycopy(buf, 0, headerProbe, headerProbeFilled, toCopy)
+                            headerProbeFilled += toCopy
+                            if (headerProbeFilled >= 4) {
+                                if (ApkUpdateValidator.looksLikeHtmlPrefix(headerProbe, headerProbeFilled)) {
+                                    throw ApkDownloadValidationException(
+                                        "Download link returned an HTML webpage instead of an APK file."
+                                    )
+                                }
+                                if (!ApkUpdateValidator.isValidApkHeaderBytes(headerProbe, headerProbeFilled)) {
+                                    throw ApkDownloadValidationException(
+                                        "Downloaded file is not a valid Android APK package."
+                                    )
+                                }
+                                headerValidated = true
+                            }
                         }
+
+                        downloaded += read
+                        if (downloaded > effectiveMaxBytes) {
+                            throw ApkDownloadValidationException(
+                                "Downloaded APK exceeded the maximum allowed size (${ApkUpdateValidator.formatBytesAsMb(effectiveMaxBytes)})."
+                            )
+                        }
+
                         output.write(buf, 0, read)
-                        if (downloaded - lastReported >= 64 * 1024 || downloaded == reportedTotal) {
+
+                        if (downloaded - lastReported >= PROGRESS_STEP_BYTES ||
+                            (progressTotalBytes > 0L && downloaded >= progressTotalBytes)
+                        ) {
                             lastReported = downloaded
-                            onProgress(downloaded, maxOf(reportedTotal, downloaded))
+                            val reportedTotal = if (progressTotalBytes > 0L) {
+                                maxOf(progressTotalBytes, downloaded)
+                            } else {
+                                -1L
+                            }
+                            onProgress(downloaded, reportedTotal)
                         }
                     }
                     output.flush()
-                    if (downloaded != lastReported) {
-                        onProgress(downloaded, maxOf(reportedTotal, downloaded))
-                    }
                 }
             }
+
+            if (downloaded <= 0L) {
+                throw ApkDownloadIncompleteException("Downloaded APK file was empty. Please retry.")
+            }
+            if (!headerValidated) {
+                if (ApkUpdateValidator.looksLikeHtmlPrefix(headerProbe, headerProbeFilled)) {
+                    throw ApkDownloadValidationException(
+                        "Download link returned an HTML webpage instead of an APK file."
+                    )
+                }
+                throw ApkDownloadValidationException("Downloaded file is not a valid Android APK package.")
+            }
+            if (headerContentLength > 0L && downloaded != headerContentLength) {
+                throw ApkDownloadIncompleteException(
+                    "Download incomplete (${ApkUpdateValidator.formatBytesAsMb(downloaded)} of ${ApkUpdateValidator.formatBytesAsMb(headerContentLength)} received). Please retry."
+                )
+            }
+            val actualDiskBytes = destFile.length()
+            if (actualDiskBytes != downloaded) {
+                throw ApkDownloadIncompleteException(
+                    "Saved APK file was truncated on storage. Free up space and retry."
+                )
+            }
+            if (downloaded != lastReported || progressTotalBytes <= 0L) {
+                onProgress(downloaded, downloaded)
+            }
+            completed = true
         } finally {
             conn.disconnect()
+            if (!completed && destFile.exists()) {
+                runCatching { destFile.delete() }
+            }
         }
     }
+
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 15_000
+        private const val READ_TIMEOUT_MS = 30_000
+        private const val MAX_REDIRECTS = 5
+        private const val STREAM_BUFFER_BYTES = 32 * 1024
+        private const val PROGRESS_STEP_BYTES = 128 * 1024L
+        private const val USER_AGENT = "SAMYGRAPHER-Android-Updater"
+    }
 }
+
+object HttpUrlConnectionApkClient : ConfigurableHttpUrlConnectionApkClient(
+    maxApkBytes = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES,
+    urlValidator = ApkUpdateValidator::isTrustedHttpsUrl
+)
 
 /**
  * Safe APK update manager driven by remote `latest.json`:
@@ -215,8 +323,9 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
  * 3. Strictly requires `remoteVersionCode > installedVersionCode` (equal or older never triggers a popup).
  * 4. Validates package ID, direct HTTPS APK URL (rejecting `/blob/` pages), signing certificate
  *    compatibility, and dismissal state BEFORE showing any update popup.
- * 5. Downloads and verifies APK integrity, package identity, version upgrade, and signing certificate
- *    before launching Android's in-place installer via scoped FileProvider URI.
+ * 5. Downloads and verifies APK size bounds (configurable up to 150 MB default), SHA-256 checksum,
+ *    package identity, version upgrade, and signing certificate before launching Android's in-place
+ *    installer via scoped FileProvider URI.
  */
 class ApkUpdateManager(
     private val updatesDir: File,
@@ -228,7 +337,8 @@ class ApkUpdateManager(
     private val manifestUrlProvider: () -> String = { ApkUpdateConfig.resolveManifestUrl() },
     private val pinnedPublicKeyProvider: () -> String = { ApkUpdateConfig.resolvePinnedPublicKey() },
     private val dismissedStore: DismissedUpdateStore = InMemoryDismissedUpdateStore(),
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val maxApkBytes: Long = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES
 ) {
     private val opMutex = Mutex()
     private val stagingDir: File get() = File(updatesDir, "staging")
@@ -323,7 +433,8 @@ class ApkUpdateManager(
                 rawJson = rawManifest,
                 expectedPackageName = installedPackageName,
                 pinnedPublicKeyRaw = pinnedPublicKey,
-                manifestSourceUrl = cleanUrl
+                manifestSourceUrl = cleanUrl,
+                maxApkBytes = maxApkBytes
             )
         } catch (e: Exception) {
             return@withContext ApkUpdateCheckResult.Failed("Untrusted or invalid update manifest rejected: ${e.message}")
@@ -386,7 +497,7 @@ class ApkUpdateManager(
 
             // Reuse already-verified cached APK if still intact and compatible
             val finalApk = File(updatesDir, "verified_v${manifest.versionCode}.apk")
-            if (finalApk.isFile && ApkUpdateValidator.verifyDownloadedApkFile(finalApk, manifest)) {
+            if (finalApk.isFile && ApkUpdateValidator.verifyDownloadedApkFile(finalApk, manifest, maxApkBytes)) {
                 val compat = verifyArchiveCompatibility(finalApk, manifest.versionCode)
                 if (compat is ApkCompatibilityResult.Compatible) {
                     val finalSize = finalApk.length()
@@ -397,23 +508,26 @@ class ApkUpdateManager(
                 }
             }
 
+            // Clean any stale partial downloads before starting a fresh staged download
+            clearStagingPartFiles()
             val stagedApk = File(stagingDir, "update_v${manifest.versionCode}.apk.part")
             try {
                 stagingDir.mkdirs()
-                if (stagedApk.exists()) stagedApk.delete()
-
-                httpClient.downloadToFile(
+                downloadWithSafeRetry(
                     httpsUrl = manifest.apkUrl,
                     destFile = stagedApk,
                     expectedSize = manifest.apkSize,
                     onProgress = onProgress
                 )
 
-                if (!ApkUpdateValidator.verifyDownloadedApkFile(stagedApk, manifest)) {
+                val fileValidationError = ApkUpdateValidator.validateDownloadedApkFile(
+                    file = stagedApk,
+                    manifest = manifest,
+                    maxApkBytes = maxApkBytes
+                )
+                if (fileValidationError != null) {
                     stagedApk.delete()
-                    return@withLock ApkDownloadResult.Failed(
-                        "Downloaded APK checksum/size verification failed. Corrupted file discarded."
-                    )
+                    return@withLock ApkDownloadResult.Failed(fileValidationError)
                 }
 
                 when (val compat = verifyArchiveCompatibility(stagedApk, manifest.versionCode)) {
@@ -443,8 +557,53 @@ class ApkUpdateManager(
         }
     }
 
+    private suspend fun downloadWithSafeRetry(
+        httpsUrl: String,
+        destFile: File,
+        expectedSize: Long,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ) {
+        var lastError: Exception? = null
+        val maxAttempts = 2
+        for (attempt in 1..maxAttempts) {
+            if (destFile.exists()) destFile.delete()
+            try {
+                httpClient.downloadToFile(
+                    httpsUrl = httpsUrl,
+                    destFile = destFile,
+                    expectedSize = expectedSize,
+                    onProgress = onProgress
+                )
+                return
+            } catch (e: CancellationException) {
+                destFile.delete()
+                throw e
+            } catch (e: ApkDownloadValidationException) {
+                destFile.delete()
+                throw e
+            } catch (e: java.io.IOException) {
+                destFile.delete()
+                lastError = e
+                if (attempt == maxAttempts) throw e
+            } catch (e: Exception) {
+                destFile.delete()
+                throw e
+            }
+        }
+        throw lastError ?: IllegalStateException("APK download failed.")
+    }
+
+    private fun clearStagingPartFiles() {
+        if (!stagingDir.isDirectory) return
+        stagingDir.listFiles()?.forEach { child ->
+            if (child.isFile && child.name.endsWith(".part")) {
+                runCatching { child.delete() }
+            }
+        }
+    }
+
     /**
-     * Re-verifies file confinement, manifest trust/signature, APK SHA-256 checksum, and package/certificate
+     * Re-verifies file confinement, manifest trust/signature, APK size/SHA-256 checksum, and package/certificate
      * compatibility right before launching Android's package installer (prevents TOCTOU tampering).
      */
     suspend fun verifyReadyForInstall(
@@ -461,9 +620,10 @@ class ApkUpdateManager(
             require(verifyManifestTrustForInstall(manifest, pinnedPublicKey)) {
                 "Update manifest trust verification failed."
             }
-            require(ApkUpdateValidator.verifyDownloadedApkFile(apkFile, manifest)) {
+            val fileValidationError = ApkUpdateValidator.validateDownloadedApkFile(apkFile, manifest, maxApkBytes)
+            require(fileValidationError == null) {
                 apkFile.delete()
-                "APK integrity check failed before installation. Corrupted file removed."
+                fileValidationError ?: "APK integrity check failed before installation. Corrupted file removed."
             }
             when (val compat = verifyArchiveCompatibility(apkFile, manifest.versionCode)) {
                 is ApkCompatibilityResult.Incompatible -> {
