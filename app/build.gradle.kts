@@ -160,7 +160,22 @@ val exportVersionedApk =
     into(rootProject.layout.projectDirectory.dir("APK_BUILDS"))
   }
 
+val exportVersionedReleaseApk =
+  tasks.register<Copy>("exportVersionedReleaseApk") {
+    group = "build"
+    description = "Copies the compiled signed release APK into APK_BUILDS/SAMYGRAPHER_v<version>.apk"
+    from(layout.buildDirectory.dir("outputs/apk/release")) {
+      include("*.apk")
+      rename(".*\\.apk", targetApkFileName)
+    }
+    into(rootProject.layout.projectDirectory.dir("APK_BUILDS"))
+  }
+
 tasks.matching { it.name == "packageDebug" || it.name == "assembleDebug" }.configureEach {
   finalizedBy(exportVersionedApk)
+}
+
+tasks.matching { it.name == "packageRelease" || it.name == "assembleRelease" }.configureEach {
+  finalizedBy(exportVersionedReleaseApk)
 }
 
