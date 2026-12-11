@@ -1,0 +1,10 @@
+{
+  "packageName": "com.aistudio.samygrapher.kxrmvq",
+  "versionCode": 2,
+  "versionName": "1.1",
+  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v2.apk",
+  "apkSize": 27287936,
+  "apkSha256": "4fd6fc5ed4741b007ee7d309c35789e969146e61283c775d5e693ac5b7b0327e",
+  "signingCertSha256": "d8df06eb1b6bb364c0f647e3aeb4c780a9c9ec82c09625641893fcb9f7a706cd",
+  "releaseNotes": "Fixed APK update checker to strictly compare Android versionCode against GitHub latest.json, validate package and signing certificate before offering updates, and stop false or repeated popups."
+}

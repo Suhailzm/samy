@@ -403,4 +403,231 @@ class ApkUpdateManagerTest {
         assertEquals(31L, manifest.apkSize)
         assertEquals("Security & stability update", manifest.releaseNotes)
     }
+
+    private fun buildGitHubLatestJson(
+        versionCode: Int,
+        versionName: String = "1.$versionCode",
+        packageName: String = appPkg,
+        apkUrl: String = "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v$versionCode.apk",
+        signingCertSha256: String = installedSignerDigest,
+        apkBytes: ByteArray? = null,
+        releaseNotes: String = "Update v$versionName"
+    ): String {
+        return JSONObject().apply {
+            put("packageName", packageName)
+            put("versionCode", versionCode)
+            put("versionName", versionName)
+            put("apkUrl", apkUrl)
+            put("signingCertSha256", signingCertSha256)
+            put("releaseNotes", releaseNotes)
+            if (apkBytes != null) {
+                put("apkSize", apkBytes.size.toLong())
+                put("apkSha256", ApkUpdateValidator.sha256Hex(apkBytes))
+            }
+        }.toString()
+    }
+
+    @Test
+    fun githubLatestJson_equalAndOlderVersionsNeverOfferUpdate_onlyStrictlyNewerDoes() = runTest {
+        val githubManifestUrl = ApkUpdateConfig.DEFAULT_GITHUB_MANIFEST_URL
+        var remoteJson = ""
+
+        val http = object : ApkHttpClient {
+            override suspend fun fetchText(httpsUrl: String): String {
+                assertEquals(githubManifestUrl, httpsUrl)
+                return remoteJson
+            }
+
+            override suspend fun downloadToFile(
+                httpsUrl: String,
+                destFile: File,
+                expectedSize: Long,
+                onProgress: (Long, Long) -> Unit
+            ) = Unit
+        }
+
+        // Installed app has actual Android PackageManager versionCode = 3
+        val manager = ApkUpdateManager(
+            updatesDir = tempDir,
+            currentPackageName = appPkg,
+            currentVersionCode = 1, // Deliberately stale fallback to prove PackageInspector wins
+            isNetworkAvailable = { true },
+            httpClient = http,
+            packageInspector = fakeInspector(installedVersionCode = 3L, archiveVersionCode = 4L),
+            manifestUrlProvider = { githubManifestUrl },
+            pinnedPublicKeyProvider = { "" }
+        )
+
+        // 1. Equal versionCode (remote 3 == installed 3) -> UpToDate (no popup)
+        remoteJson = buildGitHubLatestJson(versionCode = 3)
+        val equalRes = manager.checkForUpdate()
+        assertTrue("Equal version must return UpToDate", equalRes is ApkUpdateCheckResult.UpToDate)
+        assertEquals(3, (equalRes as ApkUpdateCheckResult.UpToDate).currentVersionCode)
+
+        // 2. Older versionCode (remote 2 < installed 3) -> UpToDate (no popup)
+        remoteJson = buildGitHubLatestJson(versionCode = 2)
+        val olderRes = manager.checkForUpdate()
+        assertTrue("Older version must return UpToDate", olderRes is ApkUpdateCheckResult.UpToDate)
+
+        // 3. Strictly newer versionCode (remote 4 > installed 3) -> UpdateAvailable
+        remoteJson = buildGitHubLatestJson(versionCode = 4, versionName = "1.4")
+        val newerRes = manager.checkForUpdate()
+        assertTrue("Strictly newer version must offer update", newerRes is ApkUpdateCheckResult.UpdateAvailable)
+        assertEquals(4, (newerRes as ApkUpdateCheckResult.UpdateAvailable).manifest.versionCode)
+    }
+
+    @Test
+    fun githubLatestJson_dismissedVersionIsNotShownRepeatedly_untilNewerVersionArrives() = runTest {
+        val githubManifestUrl = ApkUpdateConfig.DEFAULT_GITHUB_MANIFEST_URL
+        var remoteJson = buildGitHubLatestJson(versionCode = 2, versionName = "1.1")
+
+        val manager = ApkUpdateManager(
+            updatesDir = tempDir,
+            currentPackageName = appPkg,
+            currentVersionCode = 1,
+            isNetworkAvailable = { true },
+            httpClient = object : ApkHttpClient {
+                override suspend fun fetchText(httpsUrl: String) = remoteJson
+                override suspend fun downloadToFile(
+                    httpsUrl: String,
+                    destFile: File,
+                    expectedSize: Long,
+                    onProgress: (Long, Long) -> Unit
+                ) = Unit
+            },
+            packageInspector = fakeInspector(installedVersionCode = 1L, archiveVersionCode = 2L),
+            manifestUrlProvider = { githubManifestUrl },
+            pinnedPublicKeyProvider = { "" }
+        )
+
+        // First launch: version 2 is offered
+        assertTrue(manager.checkForUpdate() is ApkUpdateCheckResult.UpdateAvailable)
+
+        // User taps "Later" / dismisses version 2
+        manager.dismissUpdate(2)
+
+        // Next app launch: version 2 must NOT be shown again
+        val afterDismiss = manager.checkForUpdate()
+        assertTrue("Dismissed version must be skipped", afterDismiss is ApkUpdateCheckResult.Skipped)
+
+        // Later, version 3 is released -> MUST be offered again
+        remoteJson = buildGitHubLatestJson(versionCode = 3, versionName = "1.2")
+        val newerAfterDismiss = manager.checkForUpdate()
+        assertTrue("Newer release after dismissal must be offered", newerAfterDismiss is ApkUpdateCheckResult.UpdateAvailable)
+        assertEquals(3, (newerAfterDismiss as ApkUpdateCheckResult.UpdateAvailable).manifest.versionCode)
+    }
+
+    @Test
+    fun githubLatestJson_unavailableOfflineOr404_silentlyFailsWithoutPopup() = runTest {
+        val githubManifestUrl = ApkUpdateConfig.DEFAULT_GITHUB_MANIFEST_URL
+
+        // 1. Offline device -> Skipped
+        val offlineManager = ApkUpdateManager(
+            updatesDir = tempDir,
+            currentPackageName = appPkg,
+            currentVersionCode = 1,
+            isNetworkAvailable = { false },
+            httpClient = object : ApkHttpClient {
+                override suspend fun fetchText(httpsUrl: String): String {
+                    throw AssertionError("Network should not be called while offline")
+                }
+
+                override suspend fun downloadToFile(
+                    httpsUrl: String,
+                    destFile: File,
+                    expectedSize: Long,
+                    onProgress: (Long, Long) -> Unit
+                ) = Unit
+            },
+            packageInspector = fakeInspector(installedVersionCode = 1L),
+            manifestUrlProvider = { githubManifestUrl },
+            pinnedPublicKeyProvider = { "" }
+        )
+        assertTrue(offlineManager.checkForUpdate() is ApkUpdateCheckResult.Skipped)
+
+        // 2. GitHub 404 / network exception -> Failed (no crash, no popup)
+        val failingManager = ApkUpdateManager(
+            updatesDir = tempDir,
+            currentPackageName = appPkg,
+            currentVersionCode = 1,
+            isNetworkAvailable = { true },
+            httpClient = object : ApkHttpClient {
+                override suspend fun fetchText(httpsUrl: String): String {
+                    throw IllegalStateException("Update server returned HTTP 404.")
+                }
+
+                override suspend fun downloadToFile(
+                    httpsUrl: String,
+                    destFile: File,
+                    expectedSize: Long,
+                    onProgress: (Long, Long) -> Unit
+                ) = Unit
+            },
+            packageInspector = fakeInspector(installedVersionCode = 1L),
+            manifestUrlProvider = { githubManifestUrl },
+            pinnedPublicKeyProvider = { "" }
+        )
+        assertTrue(failingManager.checkForUpdate() is ApkUpdateCheckResult.Failed)
+    }
+
+    @Test
+    fun githubLatestJson_rejectsBlobUrl_packageMismatch_andSigningCertMismatchBeforeOffering() = runTest {
+        val githubManifestUrl = ApkUpdateConfig.DEFAULT_GITHUB_MANIFEST_URL
+        var remoteJson = ""
+
+        val manager = ApkUpdateManager(
+            updatesDir = tempDir,
+            currentPackageName = appPkg,
+            currentVersionCode = 1,
+            isNetworkAvailable = { true },
+            httpClient = object : ApkHttpClient {
+                override suspend fun fetchText(httpsUrl: String) = remoteJson
+                override suspend fun downloadToFile(
+                    httpsUrl: String,
+                    destFile: File,
+                    expectedSize: Long,
+                    onProgress: (Long, Long) -> Unit
+                ) = Unit
+            },
+            packageInspector = fakeInspector(installedVersionCode = 1L, archiveVersionCode = 2L),
+            manifestUrlProvider = { githubManifestUrl },
+            pinnedPublicKeyProvider = { "" }
+        )
+
+        // Direct raw GitHub URL is valid; /blob/ webpage URL is rejected
+        assertTrue(
+            ApkUpdateValidator.isAuthorizedGitHubApkUrl(
+                "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v1.apk"
+            )
+        )
+        assertFalse(
+            ApkUpdateValidator.isAuthorizedGitHubApkUrl(
+                "https://github.com/Suhailzm/samy/blob/main/APK_BUILDS/SAMYGRAPHER_v1.apk"
+            )
+        )
+
+        // 1. GitHub /blob/ webpage URL in manifest -> rejected
+        remoteJson = buildGitHubLatestJson(
+            versionCode = 2,
+            apkUrl = "https://github.com/Suhailzm/samy/blob/main/APK_BUILDS/SAMYGRAPHER_v2.apk"
+        )
+        assertTrue(manager.checkForUpdate() is ApkUpdateCheckResult.Failed)
+
+        // 2. Different packageName -> rejected
+        remoteJson = buildGitHubLatestJson(
+            versionCode = 2,
+            packageName = "com.wrong.package"
+        )
+        assertTrue(manager.checkForUpdate() is ApkUpdateCheckResult.Failed)
+
+        // 3. Incompatible signingCertSha256 -> Skipped BEFORE showing popup
+        remoteJson = buildGitHubLatestJson(
+            versionCode = 2,
+            signingCertSha256 = "b".repeat(64)
+        )
+        assertTrue(
+            "Incompatible signing certificate must be rejected before offering popup",
+            manager.checkForUpdate() is ApkUpdateCheckResult.Skipped
+        )
+    }
 }

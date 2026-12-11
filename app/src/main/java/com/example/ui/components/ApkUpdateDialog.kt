@@ -97,8 +97,18 @@ fun ApkUpdateDialog(
                         tint = c.paidGreen,
                         modifier = Modifier.size(14.dp)
                     )
+                    val verificationPrefix = if (manifest.isCryptographicallySigned) {
+                        "Signed & verified"
+                    } else {
+                        "Verified package"
+                    }
+                    val sizeSuffix = if (manifest.apkSize > 0L) {
+                        " (${formatMegabytes(manifest.apkSize)})"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = "Signed & verified • Build ${manifest.versionCode} (${formatMegabytes(manifest.apkSize)})",
+                        text = "$verificationPrefix • Build ${manifest.versionCode}$sizeSuffix",
                         style = MaterialTheme.typography.labelSmall,
                         color = c.paidGreen
                     )

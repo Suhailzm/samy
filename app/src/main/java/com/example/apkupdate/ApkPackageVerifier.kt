@@ -71,6 +71,46 @@ object ApkPackageCompatibilityChecker {
         }
         return ApkCompatibilityResult.Compatible
     }
+
+    /**
+     * Validates package ID, strict versionCode upgrade, and (when provided in latest.json)
+     * signing certificate compatibility BEFORE offering the update popup to the user.
+     */
+    fun verifyManifestCompatibility(
+        installed: ApkArchiveIdentity?,
+        manifest: ApkUpdateManifest
+    ): ApkCompatibilityResult {
+        if (installed == null) {
+            return ApkCompatibilityResult.Incompatible("Unable to read installed app identity.")
+        }
+        if (manifest.packageName != installed.packageName) {
+            return ApkCompatibilityResult.Incompatible(
+                "Manifest package '${manifest.packageName}' does not match installed app '${installed.packageName}'."
+            )
+        }
+        if (manifest.versionCode.toLong() <= installed.versionCode) {
+            return ApkCompatibilityResult.Incompatible(
+                "Manifest versionCode (${manifest.versionCode}) is not newer than installed version (${installed.versionCode})."
+            )
+        }
+        if (manifest.signingCertSha256.isNotBlank()) {
+            if (installed.signerSha256Digests.isEmpty()) {
+                return ApkCompatibilityResult.Incompatible("Unable to verify installed app signing certificate.")
+            }
+            val expectedDigest = ApkUpdateValidator.normalizeSha256Hex(manifest.signingCertSha256)
+            val isCompatible = if (installed.hasMultipleSigners) {
+                installed.signerSha256Digests.size == 1 && expectedDigest in installed.signerSha256Digests
+            } else {
+                expectedDigest in installed.signerSha256Digests
+            }
+            if (!isCompatible) {
+                return ApkCompatibilityResult.Incompatible(
+                    "Release APK signing certificate does not match the installed app."
+                )
+            }
+        }
+        return ApkCompatibilityResult.Compatible
+    }
 }
 
 class AndroidApkPackageInspector(private val context: Context) : ApkPackageInspector {

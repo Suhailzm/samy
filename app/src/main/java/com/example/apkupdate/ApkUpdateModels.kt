@@ -18,11 +18,18 @@ object ApkUpdateConfig {
     const val PLACEHOLDER_HOST: String = "your-update-server.example.com"
     const val PLACEHOLDER_MANIFEST_URL: String = "https://$PLACEHOLDER_HOST/apk-manifest.json"
     const val PLACEHOLDER_PUBLIC_KEY: String = "REPLACE_WITH_YOUR_ECDSA_P256_APK_PUBLIC_KEY_BASE64"
+    const val DEFAULT_GITHUB_MANIFEST_URL: String =
+        "https://raw.githubusercontent.com/Suhailzm/samy/main/APK_BUILDS/latest.json"
+    const val DEFAULT_GITHUB_APK_RAW_BASE: String =
+        "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/"
     const val MAX_MANIFEST_BYTES: Int = 256 * 1024
     const val MAX_APK_BYTES: Long = 250L * 1024L * 1024L
 
-    fun resolveManifestUrl(): String =
-        runCatching { BuildConfig.APK_UPDATE_MANIFEST_URL }.getOrDefault("").trim()
+    /**
+     * Always points to the authoritative GitHub latest.json manifest so stale secrets
+     * (e.g., legacy test worker URLs) cannot trigger false update popups.
+     */
+    fun resolveManifestUrl(): String = DEFAULT_GITHUB_MANIFEST_URL
 
     fun resolvePinnedPublicKey(): String =
         runCatching { BuildConfig.APK_UPDATE_PUBLIC_KEY }.getOrDefault("").trim()
@@ -50,11 +57,15 @@ data class ApkUpdateManifest(
     val versionCode: Int,
     val releaseNotes: String,
     val apkUrl: String,
-    val apkSha256: String,
-    val apkSize: Long,
-    val signatureAlgorithm: String,
-    val signature: String
-)
+    val apkSha256: String = "",
+    val apkSize: Long = 0L,
+    val signingCertSha256: String = "",
+    val signatureAlgorithm: String = "",
+    val signature: String = ""
+) {
+    val isCryptographicallySigned: Boolean
+        get() = signatureAlgorithm == ApkUpdateConfig.SIGNATURE_ALGORITHM && signature.isNotBlank()
+}
 
 sealed class ApkUpdateCheckResult {
     data class UpdateAvailable(val manifest: ApkUpdateManifest) : ApkUpdateCheckResult()
@@ -73,6 +84,9 @@ object ApkUpdateValidator {
     private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
     private val VERSION_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._\\- ]{0,48}$")
 
+    private const val GITHUB_REPO_OWNER = "suhailzm"
+    private const val GITHUB_REPO_NAME = "samy"
+
     /**
      * Enforces strict HTTPS URLs and blocks loopback, private, and link-local hosts.
      */
@@ -86,6 +100,62 @@ object ApkUpdateValidator {
         if (host.isEmpty()) return false
         if (isPrivateOrLoopbackHost(host)) return false
         return true
+    }
+
+    /**
+     * Validates that the download URL is a direct HTTPS file URL and rejects GitHub
+     * HTML viewer URLs (such as `/blob/` or `/tree/`).
+     */
+    fun isDirectApkDownloadUrl(url: String): Boolean {
+        if (!isTrustedHttpsUrl(url)) return false
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase()?.trimEnd('.').orEmpty()
+        val path = uri.path.orEmpty()
+        val lowerPath = path.lowercase()
+        if (path.isBlank() || path == "/" || path.endsWith("/")) return false
+        if (host == "github.com" && (lowerPath.contains("/blob/") || lowerPath.contains("/tree/"))) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Returns true when [url] points to the authorized SAMYGRAPHER GitHub repository manifest.
+     */
+    fun isAuthorizedGitHubManifestUrl(url: String): Boolean {
+        if (!isTrustedHttpsUrl(url)) return false
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase()?.trimEnd('.').orEmpty()
+        val path = uri.path.orEmpty().lowercase()
+        return host == "raw.githubusercontent.com" &&
+            path.startsWith("/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/") &&
+            path.endsWith(".json")
+    }
+
+    /**
+     * Returns true when [url] is a direct raw/release APK download URL on the authorized GitHub repo.
+     * Explicitly rejects GitHub `/blob/` HTML webpage URLs.
+     */
+    fun isAuthorizedGitHubApkUrl(url: String): Boolean {
+        if (!isDirectApkDownloadUrl(url)) return false
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase()?.trimEnd('.').orEmpty()
+        val path = uri.path.orEmpty().lowercase()
+        if (!path.endsWith(".apk")) return false
+        return when (host) {
+            "github.com" -> {
+                path.startsWith("/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/raw/") ||
+                    path.startsWith("/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/releases/download/")
+            }
+            "raw.githubusercontent.com" -> {
+                path.startsWith("/$GITHUB_REPO_OWNER/$GITHUB_REPO_NAME/")
+            }
+            else -> false
+        }
+    }
+
+    fun normalizeSha256Hex(raw: String): String {
+        return raw.trim().replace(":", "").replace(" ", "").lowercase()
     }
 
     private fun isPrivateOrLoopbackHost(host: String): Boolean {
@@ -176,13 +246,20 @@ object ApkUpdateValidator {
     }
 
     /**
-     * Parses, validates, and cryptographically verifies the APK update manifest against the
-     * pinned public key BEFORE trusting version metadata, release notes, or the APK download URL.
+     * Parses and validates an APK release manifest (`latest.json` or signed `apk-manifest.json`).
+     *
+     * Security rules:
+     * - Always enforces valid `packageName` matching [expectedPackageName], positive `versionCode`,
+     *   valid `versionName`, and direct HTTPS `apkUrl` (explicitly rejecting GitHub `/blob/` pages).
+     * - If an ECDSA signature is present, verifies it strictly against [pinnedPublicKeyRaw].
+     * - If no ECDSA signature is present, ONLY permits manifests loaded from the authorized GitHub
+     *   repository whose `apkUrl` also points directly to the same authorized GitHub repository.
      */
     fun parseAndVerifyManifest(
         rawJson: String,
         expectedPackageName: String,
-        pinnedPublicKeyRaw: String
+        pinnedPublicKeyRaw: String,
+        manifestSourceUrl: String = ""
     ): ApkUpdateManifest {
         val root = JSONObject(rawJson.trim())
         val packageName = root.optString("packageName", "").trim()
@@ -190,8 +267,13 @@ object ApkUpdateValidator {
         val versionCode = root.optInt("versionCode", -1)
         val releaseNotes = root.optString("releaseNotes", "").trim()
         val apkUrl = root.optString("apkUrl", "").trim()
-        val apkSha256 = root.optString("apkSha256", "").trim().lowercase()
-        val apkSize = root.optLong("apkSize", -1L)
+            .ifEmpty { root.optString("downloadUrl", "").trim() }
+        val apkSha256 = normalizeSha256Hex(root.optString("apkSha256", ""))
+        val apkSize = root.optLong("apkSize", 0L)
+        val signingCertSha256 = normalizeSha256Hex(
+            root.optString("signingCertSha256", "")
+                .ifEmpty { root.optString("signerSha256", "") }
+        )
         val signatureAlgorithm = root.optString("signatureAlgorithm", "").trim()
         val signature = root.optString("signature", "").trim()
 
@@ -199,11 +281,21 @@ object ApkUpdateValidator {
         require(VERSION_NAME_REGEX.matches(versionName)) { "Invalid versionName in update manifest." }
         require(versionCode > 0) { "Invalid versionCode in update manifest." }
         require(releaseNotes.length <= 4000) { "Release notes exceeded maximum allowed length." }
-        require(isTrustedHttpsUrl(apkUrl)) { "Download URL must be a trusted HTTPS URL." }
-        require(SHA256_REGEX.matches(apkSha256)) { "Invalid APK SHA-256 checksum in manifest." }
-        require(apkSize in 1L..ApkUpdateConfig.MAX_APK_BYTES) { "Invalid APK size in manifest: $apkSize" }
-        require(signatureAlgorithm == ApkUpdateConfig.SIGNATURE_ALGORITHM && signature.isNotEmpty()) {
-            "Update manifest is missing a valid SHA256withECDSA digital signature."
+        require(isDirectApkDownloadUrl(apkUrl)) {
+            "Download URL must be a direct trusted HTTPS APK link (GitHub /blob/ links are not allowed)."
+        }
+        if (apkSha256.isNotEmpty()) {
+            require(SHA256_REGEX.matches(apkSha256)) { "Invalid APK SHA-256 checksum in manifest." }
+        }
+        if (apkSize != 0L) {
+            require(apkSize in 1L..ApkUpdateConfig.MAX_APK_BYTES) {
+                "Invalid APK size in manifest: $apkSize"
+            }
+        }
+        if (signingCertSha256.isNotEmpty()) {
+            require(SHA256_REGEX.matches(signingCertSha256)) {
+                "Invalid signing certificate SHA-256 fingerprint in manifest."
+            }
         }
 
         val manifest = ApkUpdateManifest(
@@ -214,13 +306,27 @@ object ApkUpdateValidator {
             apkUrl = apkUrl,
             apkSha256 = apkSha256,
             apkSize = apkSize,
+            signingCertSha256 = signingCertSha256,
             signatureAlgorithm = signatureAlgorithm,
             signature = signature
         )
 
-        require(verifyManifestSignature(manifest, pinnedPublicKeyRaw)) {
-            "Digital signature verification failed against pinned public key."
+        val hasSignatureFields = signatureAlgorithm.isNotEmpty() || signature.isNotEmpty()
+        if (hasSignatureFields) {
+            require(apkSha256.isNotEmpty() && apkSize > 0L) {
+                "Signed manifest must include apkSha256 and apkSize."
+            }
+            require(verifyManifestSignature(manifest, pinnedPublicKeyRaw)) {
+                "Digital signature verification failed against pinned public key."
+            }
+        } else {
+            val isOfficialGitHubRelease =
+                isAuthorizedGitHubManifestUrl(manifestSourceUrl) && isAuthorizedGitHubApkUrl(apkUrl)
+            require(isOfficialGitHubRelease) {
+                "Update manifest is missing a valid SHA256withECDSA digital signature."
+            }
         }
+
         require(manifest.packageName == expectedPackageName) {
             "Manifest packageName '${manifest.packageName}' does not match this app ('$expectedPackageName')."
         }
@@ -229,8 +335,11 @@ object ApkUpdateValidator {
     }
 
     fun verifyDownloadedApkFile(file: File, manifest: ApkUpdateManifest): Boolean {
-        if (!file.isFile) return false
-        if (file.length() != manifest.apkSize) return false
-        return sha256Hex(file).equals(manifest.apkSha256, ignoreCase = true)
+        if (!file.isFile || file.length() <= 0L) return false
+        if (manifest.apkSize > 0L && file.length() != manifest.apkSize) return false
+        if (manifest.apkSha256.isNotEmpty()) {
+            if (!sha256Hex(file).equals(manifest.apkSha256, ignoreCase = true)) return false
+        }
+        return true
     }
 }

@@ -21,6 +21,43 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
+interface DismissedUpdateStore {
+    fun getDismissedVersionCode(): Int
+    fun markVersionDismissed(versionCode: Int)
+}
+
+class SharedPreferencesDismissedUpdateStore(context: Context) : DismissedUpdateStore {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun getDismissedVersionCode(): Int = prefs.getInt(KEY_DISMISSED_VERSION_CODE, 0)
+
+    override fun markVersionDismissed(versionCode: Int) {
+        if (versionCode <= 0) return
+        val existing = getDismissedVersionCode()
+        if (versionCode > existing) {
+            prefs.edit().putInt(KEY_DISMISSED_VERSION_CODE, versionCode).apply()
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "samygrapher_apk_update_prefs"
+        private const val KEY_DISMISSED_VERSION_CODE = "dismissed_version_code"
+    }
+}
+
+class InMemoryDismissedUpdateStore(initialDismissedVersionCode: Int = 0) : DismissedUpdateStore {
+    @Volatile
+    private var dismissedVersionCode: Int = initialDismissedVersionCode
+
+    override fun getDismissedVersionCode(): Int = dismissedVersionCode
+
+    override fun markVersionDismissed(versionCode: Int) {
+        if (versionCode > dismissedVersionCode) {
+            dismissedVersionCode = versionCode
+        }
+    }
+}
+
 interface ApkHttpClient {
     suspend fun fetchText(httpsUrl: String): String
     suspend fun downloadToFile(
@@ -35,6 +72,7 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val MAX_REDIRECTS = 5
+    private const val USER_AGENT = "SAMYGRAPHER-Android-Updater"
 
     private fun openVerifiedHttpsConnection(initialUrl: String): HttpURLConnection {
         var currentUrl = initialUrl
@@ -49,6 +87,8 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
                 readTimeout = READ_TIMEOUT_MS
                 useCaches = false
                 setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "*/*")
             }
             val code = conn.responseCode
             if (code in listOf(301, 302, 303, 307, 308)) {
@@ -100,8 +140,21 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
     ) = withContext(Dispatchers.IO) {
         val conn = openVerifiedHttpsConnection(httpsUrl)
         try {
+            val contentType = conn.contentType.orEmpty().lowercase()
+            if (contentType.contains("text/html")) {
+                throw IllegalStateException("Download link returned an HTML webpage instead of an APK file.")
+            }
             destFile.parentFile?.mkdirs()
-            val totalExpected = expectedSize.coerceAtLeast(1L)
+            val maxAllowedBytes = if (expectedSize > 0L) {
+                minOf(expectedSize, ApkUpdateConfig.MAX_APK_BYTES)
+            } else {
+                ApkUpdateConfig.MAX_APK_BYTES
+            }
+            val reportedTotal = when {
+                expectedSize > 0L -> expectedSize
+                conn.contentLengthLong in 1L..ApkUpdateConfig.MAX_APK_BYTES -> conn.contentLengthLong
+                else -> 1L
+            }
             BufferedInputStream(conn.inputStream).use { input ->
                 FileOutputStream(destFile).use { output ->
                     val buf = ByteArray(16 * 1024)
@@ -111,16 +164,19 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
                         val read = input.read(buf)
                         if (read <= 0) break
                         downloaded += read
-                        if (downloaded > expectedSize || downloaded > ApkUpdateConfig.MAX_APK_BYTES) {
-                            throw IllegalStateException("Downloaded APK exceeded signed manifest size.")
+                        if (downloaded > maxAllowedBytes) {
+                            throw IllegalStateException("Downloaded APK exceeded allowed size.")
                         }
                         output.write(buf, 0, read)
-                        if (downloaded - lastReported >= 64 * 1024 || downloaded == totalExpected) {
+                        if (downloaded - lastReported >= 64 * 1024 || downloaded == reportedTotal) {
                             lastReported = downloaded
-                            onProgress(downloaded, totalExpected)
+                            onProgress(downloaded, maxOf(reportedTotal, downloaded))
                         }
                     }
                     output.flush()
+                    if (downloaded != lastReported) {
+                        onProgress(downloaded, maxOf(reportedTotal, downloaded))
+                    }
                 }
             }
         } finally {
@@ -130,13 +186,15 @@ object HttpUrlConnectionApkClient : ApkHttpClient {
 }
 
 /**
- * End-to-end secure APK Over-The-Air (OTA) update manager:
- * 1. Checks the authorized HTTPS manifest URL only when both URL and pinned ECDSA P-256 public key are configured.
- * 2. Verifies the manifest's digital signature BEFORE trusting version info, release notes, or APK download URL.
- * 3. Downloads the APK into isolated staging storage with live progress reporting.
- * 4. Verifies exact byte size, SHA-256 checksum, packageName, versionCode upgrade, and signing certificate
- *    compatibility with the currently installed app BEFORE allowing installation.
- * 5. Launches Android's in-place package installer via scoped FileProvider URI (never uninstalling existing app).
+ * Safe APK update manager driven by remote `latest.json`:
+ * 1. Reads the installed app's actual Android `versionCode`, `packageName`, and signing certificate
+ *    via Android `PackageManager`.
+ * 2. Fetches `latest.json` silently; if offline, unreachable, or missing, opens the app normally.
+ * 3. Strictly requires `remoteVersionCode > installedVersionCode` (equal or older never triggers a popup).
+ * 4. Validates package ID, direct HTTPS APK URL (rejecting `/blob/` pages), signing certificate
+ *    compatibility, and dismissal state BEFORE showing any update popup.
+ * 5. Downloads and verifies APK integrity, package identity, version upgrade, and signing certificate
+ *    before launching Android's in-place installer via scoped FileProvider URI.
  */
 class ApkUpdateManager(
     private val updatesDir: File,
@@ -146,7 +204,8 @@ class ApkUpdateManager(
     private val httpClient: ApkHttpClient = HttpUrlConnectionApkClient,
     private val packageInspector: ApkPackageInspector,
     private val manifestUrlProvider: () -> String = { ApkUpdateConfig.resolveManifestUrl() },
-    private val pinnedPublicKeyProvider: () -> String = { ApkUpdateConfig.resolvePinnedPublicKey() }
+    private val pinnedPublicKeyProvider: () -> String = { ApkUpdateConfig.resolvePinnedPublicKey() },
+    private val dismissedStore: DismissedUpdateStore = InMemoryDismissedUpdateStore()
 ) {
     private val opMutex = Mutex()
     private val stagingDir: File get() = File(updatesDir, "staging")
@@ -159,46 +218,100 @@ class ApkUpdateManager(
         httpClient = HttpUrlConnectionApkClient,
         packageInspector = AndroidApkPackageInspector(context.applicationContext),
         manifestUrlProvider = { ApkUpdateConfig.resolveManifestUrl() },
-        pinnedPublicKeyProvider = { ApkUpdateConfig.resolvePinnedPublicKey() }
+        pinnedPublicKeyProvider = { ApkUpdateConfig.resolvePinnedPublicKey() },
+        dismissedStore = SharedPreferencesDismissedUpdateStore(context.applicationContext)
     )
+
+    private fun resolveInstalledIdentity(): ApkArchiveIdentity? = packageInspector.inspectInstalledApp()
+
+    private fun resolveInstalledVersionCode(installed: ApkArchiveIdentity?): Long {
+        return installed?.versionCode?.takeIf { it > 0L } ?: currentVersionCode.toLong()
+    }
+
+    private fun resolveInstalledPackageName(installed: ApkArchiveIdentity?): String {
+        return installed?.packageName?.takeIf { it.isNotBlank() } ?: currentPackageName
+    }
+
+    fun dismissUpdate(versionCode: Int) {
+        dismissedStore.markVersionDismissed(versionCode)
+    }
+
+    fun isVersionDismissed(versionCode: Int): Boolean {
+        return versionCode <= dismissedStore.getDismissedVersionCode()
+    }
 
     suspend fun checkForUpdate(
         manifestUrl: String = manifestUrlProvider(),
         pinnedPublicKey: String = pinnedPublicKeyProvider()
     ): ApkUpdateCheckResult = withContext(Dispatchers.IO) {
-        if (!ApkUpdateConfig.isConfiguredManifestUrl(manifestUrl)) {
-            return@withContext ApkUpdateCheckResult.Skipped("APK update server URL is not configured yet.")
+        val cleanUrl = manifestUrl.trim()
+        if (!ApkUpdateConfig.isConfiguredManifestUrl(cleanUrl)) {
+            return@withContext ApkUpdateCheckResult.Skipped("APK update server URL is not configured.")
         }
-        if (!ApkUpdateConfig.isConfiguredPinnedPublicKey(pinnedPublicKey)) {
-            return@withContext ApkUpdateCheckResult.Skipped("Pinned APK signing public key is not configured yet.")
+        val isOfficialGitHubManifest = ApkUpdateValidator.isAuthorizedGitHubManifestUrl(cleanUrl)
+        if (!isOfficialGitHubManifest && !ApkUpdateConfig.isConfiguredPinnedPublicKey(pinnedPublicKey)) {
+            return@withContext ApkUpdateCheckResult.Skipped("Pinned APK signing public key is not configured.")
         }
         if (!isNetworkAvailable()) {
             return@withContext ApkUpdateCheckResult.Skipped("Device is offline.")
         }
 
         val rawManifest = try {
-            httpClient.fetchText(manifestUrl.trim())
+            httpClient.fetchText(cleanUrl)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return@withContext ApkUpdateCheckResult.Failed("Update check failed: ${e.message}")
         }
 
+        val installed = resolveInstalledIdentity()
+        val installedPackageName = resolveInstalledPackageName(installed)
+        val installedVersionCode = resolveInstalledVersionCode(installed)
+
         val manifest = try {
             ApkUpdateValidator.parseAndVerifyManifest(
                 rawJson = rawManifest,
-                expectedPackageName = currentPackageName,
-                pinnedPublicKeyRaw = pinnedPublicKey
+                expectedPackageName = installedPackageName,
+                pinnedPublicKeyRaw = pinnedPublicKey,
+                manifestSourceUrl = cleanUrl
             )
         } catch (e: Exception) {
-            return@withContext ApkUpdateCheckResult.Failed("Untrusted update manifest rejected: ${e.message}")
+            return@withContext ApkUpdateCheckResult.Failed("Untrusted or invalid update manifest rejected: ${e.message}")
         }
 
-        if (manifest.versionCode <= currentVersionCode) {
-            return@withContext ApkUpdateCheckResult.UpToDate(currentVersionCode)
+        // Strict version comparison: offer an update ONLY when remoteVersionCode > installedVersionCode
+        if (manifest.versionCode.toLong() <= installedVersionCode) {
+            return@withContext ApkUpdateCheckResult.UpToDate(installedVersionCode.toInt())
+        }
+
+        // Pre-offer package ID & signing certificate compatibility validation
+        when (val preCheck = ApkPackageCompatibilityChecker.verifyManifestCompatibility(installed, manifest)) {
+            is ApkCompatibilityResult.Incompatible -> {
+                return@withContext ApkUpdateCheckResult.Skipped(preCheck.reason)
+            }
+            ApkCompatibilityResult.Compatible -> Unit
+        }
+
+        // Never repeatedly show an update that the user already dismissed
+        if (isVersionDismissed(manifest.versionCode)) {
+            return@withContext ApkUpdateCheckResult.Skipped(
+                "Update v${manifest.versionCode} was already dismissed by the user."
+            )
         }
 
         ApkUpdateCheckResult.UpdateAvailable(manifest)
+    }
+
+    private fun verifyManifestTrustForInstall(
+        manifest: ApkUpdateManifest,
+        pinnedPublicKey: String
+    ): Boolean {
+        if (!ApkUpdateValidator.isDirectApkDownloadUrl(manifest.apkUrl)) return false
+        return if (manifest.isCryptographicallySigned) {
+            ApkUpdateValidator.verifyManifestSignature(manifest, pinnedPublicKey)
+        } else {
+            ApkUpdateValidator.isAuthorizedGitHubApkUrl(manifest.apkUrl)
+        }
     }
 
     suspend fun downloadAndVerifyApk(
@@ -207,14 +320,17 @@ class ApkUpdateManager(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): ApkDownloadResult = withContext(Dispatchers.IO) {
         opMutex.withLock {
-            // Re-verify manifest signature & package identity before downloading
-            if (!ApkUpdateValidator.verifyManifestSignature(manifest, pinnedPublicKey)) {
-                return@withLock ApkDownloadResult.Failed("Digital signature verification failed. Update blocked.")
+            val installed = resolveInstalledIdentity()
+            val installedPackageName = resolveInstalledPackageName(installed)
+            val installedVersionCode = resolveInstalledVersionCode(installed)
+
+            if (!verifyManifestTrustForInstall(manifest, pinnedPublicKey)) {
+                return@withLock ApkDownloadResult.Failed("Update trust verification failed. Update blocked.")
             }
-            if (manifest.packageName != currentPackageName) {
+            if (manifest.packageName != installedPackageName) {
                 return@withLock ApkDownloadResult.Failed("Package identity mismatch. Update blocked.")
             }
-            if (manifest.versionCode <= currentVersionCode) {
+            if (manifest.versionCode.toLong() <= installedVersionCode) {
                 return@withLock ApkDownloadResult.Failed("Update version is not newer than installed app.")
             }
 
@@ -223,7 +339,8 @@ class ApkUpdateManager(
             if (finalApk.isFile && ApkUpdateValidator.verifyDownloadedApkFile(finalApk, manifest)) {
                 val compat = verifyArchiveCompatibility(finalApk, manifest.versionCode)
                 if (compat is ApkCompatibilityResult.Compatible) {
-                    onProgress(manifest.apkSize, manifest.apkSize)
+                    val finalSize = finalApk.length()
+                    onProgress(finalSize, finalSize)
                     return@withLock ApkDownloadResult.ReadyToInstall(finalApk, manifest)
                 } else {
                     finalApk.delete()
@@ -277,7 +394,7 @@ class ApkUpdateManager(
     }
 
     /**
-     * Re-verifies file confinement, manifest signature, APK SHA-256 checksum, and package/certificate
+     * Re-verifies file confinement, manifest trust/signature, APK SHA-256 checksum, and package/certificate
      * compatibility right before launching Android's package installer (prevents TOCTOU tampering).
      */
     suspend fun verifyReadyForInstall(
@@ -291,8 +408,8 @@ class ApkUpdateManager(
             require(fileCanonical.startsWith(baseCanonical + File.separator) && apkFile.isFile) {
                 "Verified APK path is invalid or missing. Please re-download the update."
             }
-            require(ApkUpdateValidator.verifyManifestSignature(manifest, pinnedPublicKey)) {
-                "Update manifest signature verification failed."
+            require(verifyManifestTrustForInstall(manifest, pinnedPublicKey)) {
+                "Update manifest trust verification failed."
             }
             require(ApkUpdateValidator.verifyDownloadedApkFile(apkFile, manifest)) {
                 apkFile.delete()

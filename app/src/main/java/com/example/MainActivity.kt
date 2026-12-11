@@ -219,14 +219,13 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
         }
     }
 
-    // Check Firebase App Distribution & self-hosted signed APK OTA updates after sign-in & load settle
+    // Check GitHub latest.json APK release manifest silently after sign-in & load settle
     LaunchedEffect(currentUser.uid, uiState.isLoading) {
         if (!uiState.isLoading) {
             delay(1_500L)
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                MainActivity.checkForAppDistributionUpdateSafely(context)
-            }
-            if (MainActivity.hasCheckedSignedApkOtaThisSession.compareAndSet(false, true)) {
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                MainActivity.hasCheckedSignedApkOtaThisSession.compareAndSet(false, true)
+            ) {
                 when (val check = apkUpdateManager.checkForUpdate()) {
                     is ApkUpdateCheckResult.UpdateAvailable -> {
                         apkUpdateDialogState = ApkUpdateDialogState.Available(check.manifest)
@@ -402,6 +401,17 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
                     }
                 },
                 onDismiss = {
+                    val dismissedVersion = when (val current = apkUpdateDialogState) {
+                        is ApkUpdateDialogState.Available -> current.manifest.versionCode
+                        is ApkUpdateDialogState.PermissionRequired -> current.manifest.versionCode
+                        is ApkUpdateDialogState.ReadyToInstall -> current.manifest.versionCode
+                        is ApkUpdateDialogState.Error -> current.manifest.versionCode
+                        is ApkUpdateDialogState.Downloading -> null
+                        ApkUpdateDialogState.Hidden -> null
+                    }
+                    if (dismissedVersion != null) {
+                        apkUpdateManager.dismissUpdate(dismissedVersion)
+                    }
                     apkUpdateDialogState = ApkUpdateDialogState.Hidden
                 }
             )
