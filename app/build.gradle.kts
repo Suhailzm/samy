@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -8,6 +9,21 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+  if (versionPropsFile.isFile) {
+    versionPropsFile.inputStream().use { load(it) }
+  }
+}
+val resolvedVersionCode =
+  project.findProperty("overrideVersionCode")?.toString()?.trim()?.toIntOrNull()
+    ?: versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
+    ?: 7
+val resolvedVersionName =
+  project.findProperty("overrideVersionName")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    ?: versionProps.getProperty("VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "1.6"
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -16,8 +32,8 @@ android {
     applicationId = "com.aistudio.samygrapher.kxrmvq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.5"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -157,8 +173,7 @@ dependencies {
 
 val exportApkVersion =
   project.findProperty("apkVersionCode")?.toString()?.toIntOrNull()
-    ?: android.defaultConfig.versionCode
-    ?: 1
+    ?: resolvedVersionCode
 val targetApkFileName = "SAMYGRAPHER_v${exportApkVersion}.apk"
 
 val exportVersionedApk =

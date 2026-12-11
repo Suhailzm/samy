@@ -202,8 +202,12 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
     var apkUpdateDialogState by remember { mutableStateOf<ApkUpdateDialogState>(ApkUpdateDialogState.Hidden) }
     var activeDownloadJob by remember { mutableStateOf<Job?>(null) }
 
-    // If user returns from Android "Install unknown apps" Settings, transition straight to ReadyToInstall
-    DisposableEffect(lifecycleOwner, apkUpdateDialogState) {
+    var hasRunInitialUpdateCheck by remember(currentUser.uid) { mutableStateOf(false) }
+
+    // On foreground resume:
+    // 1. If returning from Android "Install unknown apps" Settings with permission granted, transition to ReadyToInstall.
+    // 2. Otherwise trigger a throttled GitHub latest.json check (silently ignored when offline/equal/older/throttled).
+    DisposableEffect(lifecycleOwner, apkUpdateManager, uiState.isLoading) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val pending = apkUpdateDialogState as? ApkUpdateDialogState.PermissionRequired
@@ -212,6 +216,22 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
                         manifest = pending.manifest,
                         verifiedApkFile = pending.verifiedApkFile
                     )
+                } else if (
+                    hasRunInitialUpdateCheck &&
+                    !uiState.isLoading &&
+                    apkUpdateDialogState is ApkUpdateDialogState.Hidden &&
+                    activeDownloadJob?.isActive != true
+                ) {
+                    scope.launch {
+                        when (val check = apkUpdateManager.checkForUpdateIfDue(isColdStart = false)) {
+                            is ApkUpdateCheckResult.UpdateAvailable -> {
+                                if (apkUpdateDialogState is ApkUpdateDialogState.Hidden) {
+                                    apkUpdateDialogState = ApkUpdateDialogState.Available(check.manifest)
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
                 }
             }
         }
@@ -221,16 +241,17 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
         }
     }
 
-    // Check GitHub latest.json APK release manifest silently after sign-in & load settle
+    // Check GitHub latest.json APK release manifest silently after initial sign-in & load settle
     LaunchedEffect(currentUser.uid, uiState.isLoading) {
-        if (!uiState.isLoading) {
+        if (!uiState.isLoading && !hasRunInitialUpdateCheck) {
             delay(1_500L)
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                MainActivity.hasCheckedSignedApkOtaThisSession.compareAndSet(false, true)
-            ) {
-                when (val check = apkUpdateManager.checkForUpdate()) {
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                hasRunInitialUpdateCheck = true
+                when (val check = apkUpdateManager.checkForUpdateIfDue(isColdStart = true)) {
                     is ApkUpdateCheckResult.UpdateAvailable -> {
-                        apkUpdateDialogState = ApkUpdateDialogState.Available(check.manifest)
+                        if (apkUpdateDialogState is ApkUpdateDialogState.Hidden) {
+                            apkUpdateDialogState = ApkUpdateDialogState.Available(check.manifest)
+                        }
                     }
                     else -> Unit
                 }
@@ -352,16 +373,41 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
                                 }
                             }
                         )
-                        apkUpdateDialogState = when (result) {
+                        when (result) {
                             is ApkDownloadResult.ReadyToInstall -> {
                                 if (ApkUpdateManager.canInstallPackages(context)) {
-                                    ApkUpdateDialogState.ReadyToInstall(result.manifest, result.apkFile)
+                                    apkUpdateDialogState = ApkUpdateDialogState.ReadyToInstall(
+                                        result.manifest,
+                                        result.apkFile
+                                    )
+                                    // Immediately hand off to the official Android package installer after verification
+                                    apkUpdateManager.verifyReadyForInstall(result.apkFile, result.manifest)
+                                        .onSuccess { confirmedFile ->
+                                            ApkUpdateManager.launchSafeInstaller(context, confirmedFile)
+                                                .onFailure { err ->
+                                                    apkUpdateDialogState = ApkUpdateDialogState.Error(
+                                                        manifest = result.manifest,
+                                                        message = err.localizedMessage
+                                                            ?: "Installer start nahi ho saka. Aapka current app surakshit hai."
+                                                    )
+                                                }
+                                        }
+                                        .onFailure { err ->
+                                            apkUpdateDialogState = ApkUpdateDialogState.Error(
+                                                manifest = result.manifest,
+                                                message = err.localizedMessage
+                                                    ?: "Update verification failed before installation. Existing app remains safe."
+                                            )
+                                        }
                                 } else {
-                                    ApkUpdateDialogState.PermissionRequired(result.manifest, result.apkFile)
+                                    apkUpdateDialogState = ApkUpdateDialogState.PermissionRequired(
+                                        result.manifest,
+                                        result.apkFile
+                                    )
                                 }
                             }
                             is ApkDownloadResult.Failed -> {
-                                ApkUpdateDialogState.Error(manifest, result.reason)
+                                apkUpdateDialogState = ApkUpdateDialogState.Error(manifest, result.reason)
                             }
                         }
                     }

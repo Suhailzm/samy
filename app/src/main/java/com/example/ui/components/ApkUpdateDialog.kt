@@ -122,6 +122,13 @@ fun ApkUpdateDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (manifest.releaseDate.isNotBlank()) {
+                    Text(
+                        text = "Released: ${formatReleaseDate(manifest.releaseDate)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.inkMuted
+                    )
+                }
                 if (manifest.releaseNotes.isNotBlank()) {
                     Text(
                         text = manifest.releaseNotes,
@@ -197,7 +204,7 @@ fun ApkUpdateDialog(
                         ),
                         modifier = Modifier.testTag("apk_update_download_button")
                     ) {
-                        Text("Download & Update")
+                        Text("Update Now")
                     }
                 }
 
@@ -272,4 +279,14 @@ fun ApkUpdateDialog(
 private fun formatMegabytes(bytes: Long): String {
     val mb = bytes.toDouble() / (1024.0 * 1024.0)
     return String.format(Locale.US, "%.1f MB", mb)
+}
+
+private fun formatReleaseDate(raw: String): String {
+    val clean = raw.trim()
+    val datePart = clean.substringBefore('T').take(10)
+    return if (datePart.length == 10 && datePart[4] == '-' && datePart[7] == '-') {
+        com.example.data.FormatUtils.formatDateDisplay(datePart)
+    } else {
+        clean
+    }
 }

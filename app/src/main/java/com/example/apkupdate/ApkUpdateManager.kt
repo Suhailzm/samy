@@ -24,6 +24,8 @@ import java.net.URL
 interface DismissedUpdateStore {
     fun getDismissedVersionCode(): Int
     fun markVersionDismissed(versionCode: Int)
+    fun getLastCheckTimestampMs(): Long = 0L
+    fun recordCheckTimestampMs(timestampMs: Long) {}
 }
 
 class SharedPreferencesDismissedUpdateStore(context: Context) : DismissedUpdateStore {
@@ -39,9 +41,18 @@ class SharedPreferencesDismissedUpdateStore(context: Context) : DismissedUpdateS
         }
     }
 
+    override fun getLastCheckTimestampMs(): Long = prefs.getLong(KEY_LAST_CHECK_TIMESTAMP_MS, 0L)
+
+    override fun recordCheckTimestampMs(timestampMs: Long) {
+        if (timestampMs > 0L) {
+            prefs.edit().putLong(KEY_LAST_CHECK_TIMESTAMP_MS, timestampMs).apply()
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "samygrapher_apk_update_prefs"
         private const val KEY_DISMISSED_VERSION_CODE = "dismissed_version_code"
+        private const val KEY_LAST_CHECK_TIMESTAMP_MS = "last_check_timestamp_ms"
     }
 }
 
@@ -49,11 +60,22 @@ class InMemoryDismissedUpdateStore(initialDismissedVersionCode: Int = 0) : Dismi
     @Volatile
     private var dismissedVersionCode: Int = initialDismissedVersionCode
 
+    @Volatile
+    private var lastCheckTimestampMs: Long = 0L
+
     override fun getDismissedVersionCode(): Int = dismissedVersionCode
 
     override fun markVersionDismissed(versionCode: Int) {
         if (versionCode > dismissedVersionCode) {
             dismissedVersionCode = versionCode
+        }
+    }
+
+    override fun getLastCheckTimestampMs(): Long = lastCheckTimestampMs
+
+    override fun recordCheckTimestampMs(timestampMs: Long) {
+        if (timestampMs > 0L) {
+            lastCheckTimestampMs = timestampMs
         }
     }
 }
@@ -205,7 +227,8 @@ class ApkUpdateManager(
     private val packageInspector: ApkPackageInspector,
     private val manifestUrlProvider: () -> String = { ApkUpdateConfig.resolveManifestUrl() },
     private val pinnedPublicKeyProvider: () -> String = { ApkUpdateConfig.resolvePinnedPublicKey() },
-    private val dismissedStore: DismissedUpdateStore = InMemoryDismissedUpdateStore()
+    private val dismissedStore: DismissedUpdateStore = InMemoryDismissedUpdateStore(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val opMutex = Mutex()
     private val stagingDir: File get() = File(updatesDir, "staging")
@@ -219,7 +242,8 @@ class ApkUpdateManager(
         packageInspector = AndroidApkPackageInspector(context.applicationContext),
         manifestUrlProvider = { ApkUpdateConfig.resolveManifestUrl() },
         pinnedPublicKeyProvider = { ApkUpdateConfig.resolvePinnedPublicKey() },
-        dismissedStore = SharedPreferencesDismissedUpdateStore(context.applicationContext)
+        dismissedStore = SharedPreferencesDismissedUpdateStore(context.applicationContext),
+        clockMs = { System.currentTimeMillis() }
     )
 
     private fun resolveInstalledIdentity(): ApkArchiveIdentity? = packageInspector.inspectInstalledApp()
@@ -240,6 +264,30 @@ class ApkUpdateManager(
         return versionCode <= dismissedStore.getDismissedVersionCode()
     }
 
+    /**
+     * Checks for an update on app launch ([isColdStart] = true) or when returning to foreground
+     * ([isColdStart] = false) while enforcing [throttleIntervalMs] between foreground checks.
+     */
+    suspend fun checkForUpdateIfDue(
+        isColdStart: Boolean = false,
+        throttleIntervalMs: Long = ApkUpdateConfig.FOREGROUND_CHECK_THROTTLE_MS,
+        manifestUrl: String = manifestUrlProvider(),
+        pinnedPublicKey: String = pinnedPublicKeyProvider()
+    ): ApkUpdateCheckResult {
+        val now = clockMs()
+        if (!isColdStart) {
+            val lastCheck = dismissedStore.getLastCheckTimestampMs()
+            val elapsed = now - lastCheck
+            if (lastCheck > 0L && elapsed in 0L until throttleIntervalMs) {
+                return ApkUpdateCheckResult.Skipped("Foreground update check throttled.")
+            }
+        }
+        return checkForUpdate(
+            manifestUrl = manifestUrl,
+            pinnedPublicKey = pinnedPublicKey
+        )
+    }
+
     suspend fun checkForUpdate(
         manifestUrl: String = manifestUrlProvider(),
         pinnedPublicKey: String = pinnedPublicKeyProvider()
@@ -255,6 +303,8 @@ class ApkUpdateManager(
         if (!isNetworkAvailable()) {
             return@withContext ApkUpdateCheckResult.Skipped("Device is offline.")
         }
+
+        dismissedStore.recordCheckTimestampMs(clockMs())
 
         val rawManifest = try {
             httpClient.fetchText(cleanUrl)

@@ -1,5 +1,6 @@
 package com.example
 
+import android.provider.Settings
 import android.util.Base64
 import com.example.apkupdate.ApkArchiveIdentity
 import com.example.apkupdate.ApkCompatibilityResult
@@ -10,6 +11,7 @@ import com.example.apkupdate.ApkPackageInspector
 import com.example.apkupdate.ApkUpdateCheckResult
 import com.example.apkupdate.ApkUpdateConfig
 import com.example.apkupdate.ApkUpdateManager
+import com.example.apkupdate.ApkUpdateManifest
 import com.example.apkupdate.ApkUpdateValidator
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -20,6 +22,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.file.Files
@@ -411,6 +414,9 @@ class ApkUpdateManagerTest {
         apkUrl: String = "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v$versionCode.apk",
         signingCertSha256: String = installedSignerDigest,
         apkBytes: ByteArray? = null,
+        apkSha256Override: String? = null,
+        omitApkSha256: Boolean = false,
+        releaseDate: String = "2026-12-11T20:00:00Z",
         releaseNotes: String = "Update v$versionName"
     ): String {
         return JSONObject().apply {
@@ -420,9 +426,17 @@ class ApkUpdateManagerTest {
             put("apkUrl", apkUrl)
             put("signingCertSha256", signingCertSha256)
             put("releaseNotes", releaseNotes)
+            if (releaseDate.isNotEmpty()) {
+                put("releaseDate", releaseDate)
+            }
             if (apkBytes != null) {
                 put("apkSize", apkBytes.size.toLong())
-                put("apkSha256", ApkUpdateValidator.sha256Hex(apkBytes))
+            }
+            if (!omitApkSha256) {
+                val resolvedSha = apkSha256Override
+                    ?: apkBytes?.let { ApkUpdateValidator.sha256Hex(it) }
+                    ?: "c".repeat(64)
+                put("apkSha256", resolvedSha)
             }
         }.toString()
     }
@@ -630,4 +644,112 @@ class ApkUpdateManagerTest {
             manager.checkForUpdate() is ApkUpdateCheckResult.Skipped
         )
     }
+
+    @Test
+    fun checkForUpdateIfDue_throttlesForegroundResumeAndReChecksAfterInterval() = runTest {
+        val githubManifestUrl = ApkUpdateConfig.DEFAULT_GITHUB_MANIFEST_URL
+        var remoteJson = buildGitHubLatestJson(versionCode = 5, versionName = "1.4", releaseDate = "2026-12-11T10:00:00Z")
+        var fetchCount = 0
+        var nowMs = 1_700_000_000_000L
+
+        val manager = ApkUpdateManager(
+            updatesDir = tempDir,
+            currentPackageName = appPkg,
+            currentVersionCode = 5,
+            isNetworkAvailable = { true },
+            httpClient = object : ApkHttpClient {
+                override suspend fun fetchText(httpsUrl: String): String {
+                    fetchCount += 1
+                    return remoteJson
+                }
+
+                override suspend fun downloadToFile(
+                    httpsUrl: String,
+                    destFile: File,
+                    expectedSize: Long,
+                    onProgress: (Long, Long) -> Unit
+                ) = Unit
+            },
+            packageInspector = fakeInspector(installedVersionCode = 5L, archiveVersionCode = 6L),
+            manifestUrlProvider = { githubManifestUrl },
+            pinnedPublicKeyProvider = { "" },
+            clockMs = { nowMs }
+        )
+
+        // 1. Cold start checks immediately -> UpToDate (version 5 == 5)
+        val coldStart = manager.checkForUpdateIfDue(isColdStart = true)
+        assertTrue(coldStart is ApkUpdateCheckResult.UpToDate)
+        assertEquals(1, fetchCount)
+
+        // 2. Foreground resume 5 minutes later -> throttled (Skipped, zero HTTP calls)
+        nowMs += 5L * 60L * 1000L
+        remoteJson = buildGitHubLatestJson(versionCode = 6, versionName = "1.5", releaseDate = "2026-12-11T10:05:00Z")
+        val throttledResume = manager.checkForUpdateIfDue(isColdStart = false)
+        assertTrue("Foreground resume inside throttle window must be skipped", throttledResume is ApkUpdateCheckResult.Skipped)
+        assertEquals("Throttled resume must not issue network requests", 1, fetchCount)
+
+        // 3. Foreground resume 16 minutes after initial check -> re-checks and finds v6!
+        nowMs += 11L * 60L * 1000L
+        val resumedAfterWindow = manager.checkForUpdateIfDue(isColdStart = false)
+        assertTrue("Foreground resume after throttle window must detect new release", resumedAfterWindow is ApkUpdateCheckResult.UpdateAvailable)
+        assertEquals(2, fetchCount)
+        val manifest = (resumedAfterWindow as ApkUpdateCheckResult.UpdateAvailable).manifest
+        assertEquals(6, manifest.versionCode)
+        assertEquals("1.5", manifest.versionName)
+        assertEquals("2026-12-11T10:05:00Z", manifest.releaseDate)
+    }
+
+    @Test
+    fun githubLatestJson_requiresValidApkSha256AndVerifiesDownloadedFileStrictSha256() = runTest {
+        val githubManifestUrl = ApkUpdateConfig.DEFAULT_GITHUB_MANIFEST_URL
+        var remoteJson = buildGitHubLatestJson(versionCode = 7, omitApkSha256 = true)
+
+        val manager = ApkUpdateManager(
+            updatesDir = tempDir,
+            currentPackageName = appPkg,
+            currentVersionCode = 6,
+            isNetworkAvailable = { true },
+            httpClient = object : ApkHttpClient {
+                override suspend fun fetchText(httpsUrl: String) = remoteJson
+                override suspend fun downloadToFile(
+                    httpsUrl: String,
+                    destFile: File,
+                    expectedSize: Long,
+                    onProgress: (Long, Long) -> Unit
+                ) = Unit
+            },
+            packageInspector = fakeInspector(installedVersionCode = 6L, archiveVersionCode = 7L),
+            manifestUrlProvider = { githubManifestUrl },
+            pinnedPublicKeyProvider = { "" }
+        )
+
+        // Missing apkSha256 must be rejected
+        assertTrue(manager.checkForUpdate() is ApkUpdateCheckResult.Failed)
+
+        // Malformed apkSha256 must be rejected
+        remoteJson = buildGitHubLatestJson(versionCode = 7, apkSha256Override = "not-a-sha256")
+        assertTrue(manager.checkForUpdate() is ApkUpdateCheckResult.Failed)
+
+        // Direct file verification must also reject blank or mismatched apkSha256
+        val sampleFile = File(tempDir, "sample.apk").apply { writeBytes("SAMPLE_APK".toByteArray()) }
+        val blankShaManifest = ApkUpdateManifest(
+            packageName = appPkg,
+            versionName = "1.6",
+            versionCode = 7,
+            releaseNotes = "Notes",
+            apkUrl = "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v7.apk",
+            apkSha256 = "",
+            apkSize = sampleFile.length()
+        )
+        assertFalse(ApkUpdateValidator.verifyDownloadedApkFile(sampleFile, blankShaManifest))
+    }
+
+    @Test
+    fun buildUnknownSourcesSettingsIntent_targetsOfficialAndroidUnknownAppSourcesScreen() {
+        val context = RuntimeEnvironment.getApplication()
+        val intent = ApkUpdateManager.buildUnknownSourcesSettingsIntent(context)
+        assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, intent.action)
+        assertEquals("package:${context.packageName}", intent.data?.toString())
+    }
 }
+

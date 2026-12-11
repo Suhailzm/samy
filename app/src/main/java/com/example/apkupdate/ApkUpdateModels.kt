@@ -24,6 +24,7 @@ object ApkUpdateConfig {
         "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/"
     const val MAX_MANIFEST_BYTES: Int = 256 * 1024
     const val MAX_APK_BYTES: Long = 250L * 1024L * 1024L
+    const val FOREGROUND_CHECK_THROTTLE_MS: Long = 15L * 60L * 1000L
 
     /**
      * Always points to the authoritative GitHub latest.json manifest so stale secrets
@@ -60,6 +61,7 @@ data class ApkUpdateManifest(
     val apkSha256: String = "",
     val apkSize: Long = 0L,
     val signingCertSha256: String = "",
+    val releaseDate: String = "",
     val signatureAlgorithm: String = "",
     val signature: String = ""
 ) {
@@ -274,6 +276,7 @@ object ApkUpdateValidator {
             root.optString("signingCertSha256", "")
                 .ifEmpty { root.optString("signerSha256", "") }
         )
+        val releaseDate = root.optString("releaseDate", "").trim()
         val signatureAlgorithm = root.optString("signatureAlgorithm", "").trim()
         val signature = root.optString("signature", "").trim()
 
@@ -281,11 +284,12 @@ object ApkUpdateValidator {
         require(VERSION_NAME_REGEX.matches(versionName)) { "Invalid versionName in update manifest." }
         require(versionCode > 0) { "Invalid versionCode in update manifest." }
         require(releaseNotes.length <= 4000) { "Release notes exceeded maximum allowed length." }
+        require(releaseDate.length <= 64) { "Invalid releaseDate in update manifest." }
         require(isDirectApkDownloadUrl(apkUrl)) {
             "Download URL must be a direct trusted HTTPS APK link (GitHub /blob/ links are not allowed)."
         }
-        if (apkSha256.isNotEmpty()) {
-            require(SHA256_REGEX.matches(apkSha256)) { "Invalid APK SHA-256 checksum in manifest." }
+        require(apkSha256.isNotEmpty() && SHA256_REGEX.matches(apkSha256)) {
+            "Update manifest must include a valid 64-character APK SHA-256 checksum."
         }
         if (apkSize != 0L) {
             require(apkSize in 1L..ApkUpdateConfig.MAX_APK_BYTES) {
@@ -307,14 +311,15 @@ object ApkUpdateValidator {
             apkSha256 = apkSha256,
             apkSize = apkSize,
             signingCertSha256 = signingCertSha256,
+            releaseDate = releaseDate,
             signatureAlgorithm = signatureAlgorithm,
             signature = signature
         )
 
         val hasSignatureFields = signatureAlgorithm.isNotEmpty() || signature.isNotEmpty()
         if (hasSignatureFields) {
-            require(apkSha256.isNotEmpty() && apkSize > 0L) {
-                "Signed manifest must include apkSha256 and apkSize."
+            require(apkSize > 0L) {
+                "Signed manifest must include apkSize."
             }
             require(verifyManifestSignature(manifest, pinnedPublicKeyRaw)) {
                 "Digital signature verification failed against pinned public key."
@@ -336,10 +341,8 @@ object ApkUpdateValidator {
 
     fun verifyDownloadedApkFile(file: File, manifest: ApkUpdateManifest): Boolean {
         if (!file.isFile || file.length() <= 0L) return false
+        if (manifest.apkSha256.isBlank() || !SHA256_REGEX.matches(manifest.apkSha256)) return false
         if (manifest.apkSize > 0L && file.length() != manifest.apkSize) return false
-        if (manifest.apkSha256.isNotEmpty()) {
-            if (!sha256Hex(file).equals(manifest.apkSha256, ignoreCase = true)) return false
-        }
-        return true
+        return sha256Hex(file).equals(manifest.apkSha256, ignoreCase = true)
     }
 }

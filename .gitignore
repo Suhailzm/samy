@@ -16,6 +16,10 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+my-upload-key.jks
+keystore.properties
 *-debug.log
 /dist-web/
 /dist-apk/
