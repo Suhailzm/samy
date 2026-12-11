@@ -367,6 +367,11 @@
       '    <p class="brand-subtitle">' + (state.amountsUnlocked ? "Amounts visible &bull; Auto-lock on" : "Amounts hidden") + "</p>" +
       "  </div>" +
       '  <div class="header-actions">' +
+      (state.pendingApkUpdate
+        ? '    <button type="button" class="icon-btn update-header-btn" data-action="open-apk-update" aria-label="Update available v' +
+          escapeHtml(state.pendingApkUpdate.versionName) + '" title="Update v' +
+          escapeHtml(state.pendingApkUpdate.versionName) + ' available">&#8681;<span class="update-badge-dot" aria-hidden="true"></span></button>'
+        : "") +
       '    <button type="button" class="icon-btn quick-header-btn" data-action="open-quick-update" aria-label="Quick Voice and Batch Update">&#127908;</button>' +
       '    <button type="button" class="icon-btn' + (state.amountsUnlocked ? " unlocked" : "") + '" data-action="toggle-lock" aria-label="Toggle amounts visibility">' +
       (state.amountsUnlocked ? "&#128065;" : "&#128274;") +
@@ -1009,6 +1014,12 @@
       if (!(state && state.isSubmitting)) {
         activeModal = null;
         renderModal();
+      }
+      return;
+    }
+    if (action === "open-apk-update") {
+      if (native() && typeof native().openApkUpdate === "function") {
+        native().openApkUpdate();
       }
       return;
     }

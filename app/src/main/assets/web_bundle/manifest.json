@@ -6,8 +6,8 @@
   "files": [
     {
       "path": "app.js",
-      "sha256": "e4da1327a3ac124e86e4b63e06b5cedfdc4096c713cdcf195d05424631f2810d",
-      "size": 71827
+      "sha256": "927d2e2300d2d6e4d777d9b81668ea5f87855f507f8623af084d7800d80cd147",
+      "size": 72409
     },
     {
       "path": "index.html",
@@ -16,8 +16,8 @@
     },
     {
       "path": "styles.css",
-      "sha256": "99e9c3edb43184505202a148d775db63319503eb22e8b6f9093734fef62eb99a",
-      "size": 23409
+      "sha256": "6279a55d412b04c4a42821a98c56ff4b895c1faca84118e13f169c704e55d9bb",
+      "size": 23786
     }
   ]
 }

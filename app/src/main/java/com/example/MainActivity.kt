@@ -29,6 +29,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.apkupdate.ApkDownloadResult
 import com.example.apkupdate.ApkUpdateCheckResult
 import com.example.apkupdate.ApkUpdateManager
+import com.example.apkupdate.ApkUpdateManifest
 import com.example.auth.authStateFlow
 import com.example.auth.signOutUser
 import com.example.data.TrackerRepository
@@ -199,22 +200,56 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
     }
 
     val apkUpdateManager = remember(context) { ApkUpdateManager(context) }
+    var pendingApkUpdate by remember(apkUpdateManager) { mutableStateOf<ApkUpdateManifest?>(apkUpdateManager.getPendingUpdate()) }
     var apkUpdateDialogState by remember { mutableStateOf<ApkUpdateDialogState>(ApkUpdateDialogState.Hidden) }
     var activeDownloadJob by remember { mutableStateOf<Job?>(null) }
 
     var hasRunInitialUpdateCheck by remember(currentUser.uid) { mutableStateOf(false) }
 
+    val handleUpdateCheckResult: (ApkUpdateCheckResult) -> Unit = { check ->
+        when (check) {
+            is ApkUpdateCheckResult.UpdateAvailable -> {
+                pendingApkUpdate = check.manifest
+                if (apkUpdateDialogState is ApkUpdateDialogState.Hidden) {
+                    apkUpdateDialogState = ApkUpdateDialogState.Available(check.manifest)
+                }
+            }
+            is ApkUpdateCheckResult.UpToDate -> {
+                pendingApkUpdate = null
+            }
+            is ApkUpdateCheckResult.Skipped -> {
+                pendingApkUpdate = check.pendingManifest ?: apkUpdateManager.getPendingUpdate()
+            }
+            is ApkUpdateCheckResult.Failed -> {
+                // Keep any valid persisted pending update visible even if this check failed offline
+                pendingApkUpdate = apkUpdateManager.getPendingUpdate()
+            }
+        }
+    }
+
+    val openPendingUpdateDetails: () -> Unit = {
+        val pending = pendingApkUpdate ?: apkUpdateManager.getPendingUpdate()
+        if (pending != null) {
+            pendingApkUpdate = pending
+            if (apkUpdateDialogState is ApkUpdateDialogState.Hidden) {
+                apkUpdateDialogState = ApkUpdateDialogState.Available(pending)
+            }
+        }
+    }
+
     // On foreground resume:
-    // 1. If returning from Android "Install unknown apps" Settings with permission granted, transition to ReadyToInstall.
-    // 2. Otherwise trigger a throttled GitHub latest.json check (silently ignored when offline/equal/older/throttled).
+    // 1. Refresh persisted pending update against installed versionCode (clears icon automatically after install).
+    // 2. If returning from Android "Install unknown apps" Settings with permission granted, transition to ReadyToInstall.
+    // 3. Otherwise trigger a throttled GitHub latest.json check (silently ignored when offline/equal/older/throttled).
     DisposableEffect(lifecycleOwner, apkUpdateManager, uiState.isLoading) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val pending = apkUpdateDialogState as? ApkUpdateDialogState.PermissionRequired
-                if (pending != null && ApkUpdateManager.canInstallPackages(context)) {
+                pendingApkUpdate = apkUpdateManager.getPendingUpdate()
+                val pendingPerm = apkUpdateDialogState as? ApkUpdateDialogState.PermissionRequired
+                if (pendingPerm != null && ApkUpdateManager.canInstallPackages(context)) {
                     apkUpdateDialogState = ApkUpdateDialogState.ReadyToInstall(
-                        manifest = pending.manifest,
-                        verifiedApkFile = pending.verifiedApkFile
+                        manifest = pendingPerm.manifest,
+                        verifiedApkFile = pendingPerm.verifiedApkFile
                     )
                 } else if (
                     hasRunInitialUpdateCheck &&
@@ -223,14 +258,7 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
                     activeDownloadJob?.isActive != true
                 ) {
                     scope.launch {
-                        when (val check = apkUpdateManager.checkForUpdateIfDue(isColdStart = false)) {
-                            is ApkUpdateCheckResult.UpdateAvailable -> {
-                                if (apkUpdateDialogState is ApkUpdateDialogState.Hidden) {
-                                    apkUpdateDialogState = ApkUpdateDialogState.Available(check.manifest)
-                                }
-                            }
-                            else -> Unit
-                        }
+                        handleUpdateCheckResult(apkUpdateManager.checkForUpdateIfDue(isColdStart = false))
                     }
                 }
             }
@@ -247,14 +275,7 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
             delay(1_500L)
             if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 hasRunInitialUpdateCheck = true
-                when (val check = apkUpdateManager.checkForUpdateIfDue(isColdStart = true)) {
-                    is ApkUpdateCheckResult.UpdateAvailable -> {
-                        if (apkUpdateDialogState is ApkUpdateDialogState.Hidden) {
-                            apkUpdateDialogState = ApkUpdateDialogState.Available(check.manifest)
-                        }
-                    }
-                    else -> Unit
-                }
+                handleUpdateCheckResult(apkUpdateManager.checkForUpdateIfDue(isColdStart = true))
             }
         }
     }
@@ -342,7 +363,9 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
                         state = uiState,
                         isSubmitting = isSubmitting,
                         viewModel = viewModel,
-                        onSignOutClick = performSignOut
+                        onSignOutClick = performSignOut,
+                        pendingApkUpdate = pendingApkUpdate,
+                        onOpenPendingUpdate = openPendingUpdateDetails
                     )
                 }
             }

@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import com.example.apkupdate.ApkUpdateManifest
 import com.example.data.TrackerProject
 import com.example.data.YearMonthFilter
 import com.example.ui.quickupdate.QuickUpdateDialog
@@ -116,12 +117,15 @@ fun WebWorkspaceScreen(
     state: TrackerUiState,
     isSubmitting: Boolean,
     viewModel: TrackerViewModel,
-    onSignOutClick: () -> Unit
+    onSignOutClick: () -> Unit,
+    pendingApkUpdate: ApkUpdateManifest? = null,
+    onOpenPendingUpdate: () -> Unit = {}
 ) {
     val c = TrackerColors
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val isDarkTheme = isSystemInDarkTheme()
+    val currentOnOpenPendingUpdate by rememberUpdatedState(onOpenPendingUpdate)
 
     val updateManager = remember(context) { WebBundleUpdateManager(context) }
     val bundleStateHolder = remember(updateManager) {
@@ -219,7 +223,9 @@ fun WebWorkspaceScreen(
             state = state,
             isSubmitting = isSubmitting,
             viewModel = viewModel,
-            onSignOutClick = onSignOutClick
+            onSignOutClick = onSignOutClick,
+            pendingApkUpdate = pendingApkUpdate,
+            onOpenPendingUpdate = onOpenPendingUpdate
         )
         return
     }
@@ -289,6 +295,7 @@ fun WebWorkspaceScreen(
                     viewModel.showMessage("Selected project nahi mila.")
                 }
             },
+            onOpenApkUpdate = { currentOnOpenPendingUpdate() },
             onCopyToClipboard = { json -> clipboardManager.setText(AnnotatedString(json)) },
             onSignOutClick = onSignOutClick,
             onActionCompleted = notifyWebAction,
@@ -307,7 +314,8 @@ fun WebWorkspaceScreen(
         isSubmitting,
         isWebReady,
         activeBundle.version,
-        activeBundle.source
+        activeBundle.source,
+        pendingApkUpdate
     ) {
         if (!isWebReady) return@LaunchedEffect
         val json = withContext(Dispatchers.Default) {
@@ -317,7 +325,8 @@ fun WebWorkspaceScreen(
                 isDarkTheme = isDarkTheme,
                 isSubmitting = isSubmitting,
                 bundleVersion = activeBundle.version,
-                bundleSource = activeBundle.source.name
+                bundleSource = activeBundle.source.name,
+                pendingApkUpdate = pendingApkUpdate
             )
         }
         if (lastPushedStateJson.value == json) return@LaunchedEffect

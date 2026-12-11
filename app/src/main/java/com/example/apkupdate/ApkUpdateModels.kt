@@ -68,12 +68,29 @@ data class ApkUpdateManifest(
 ) {
     val isCryptographicallySigned: Boolean
         get() = signatureAlgorithm == ApkUpdateConfig.SIGNATURE_ALGORITHM && signature.isNotBlank()
+
+    fun toJsonString(): String = JSONObject().apply {
+        put("packageName", packageName)
+        put("versionName", versionName)
+        put("versionCode", versionCode)
+        put("releaseNotes", releaseNotes)
+        put("apkUrl", apkUrl)
+        put("apkSha256", apkSha256)
+        put("apkSize", apkSize)
+        put("signingCertSha256", signingCertSha256)
+        put("releaseDate", releaseDate)
+        put("signatureAlgorithm", signatureAlgorithm)
+        put("signature", signature)
+    }.toString()
 }
 
 sealed class ApkUpdateCheckResult {
     data class UpdateAvailable(val manifest: ApkUpdateManifest) : ApkUpdateCheckResult()
     data class UpToDate(val currentVersionCode: Int) : ApkUpdateCheckResult()
-    data class Skipped(val reason: String) : ApkUpdateCheckResult()
+    data class Skipped(
+        val reason: String,
+        val pendingManifest: ApkUpdateManifest? = null
+    ) : ApkUpdateCheckResult()
     data class Failed(val reason: String) : ApkUpdateCheckResult()
 }
 
@@ -343,6 +360,25 @@ object ApkUpdateValidator {
     }
 
     /**
+     * Parses a previously verified manifest persisted locally for showing the persistent
+     * update icon across app restarts. Re-checks structural and trust invariants.
+     */
+    fun parseCachedManifest(
+        rawJson: String,
+        expectedPackageName: String,
+        pinnedPublicKeyRaw: String,
+        maxApkBytes: Long = ApkUpdateConfig.DEFAULT_MAX_APK_BYTES
+    ): ApkUpdateManifest? = runCatching {
+        parseAndVerifyManifest(
+            rawJson = rawJson,
+            expectedPackageName = expectedPackageName,
+            pinnedPublicKeyRaw = pinnedPublicKeyRaw,
+            manifestSourceUrl = ApkUpdateConfig.DEFAULT_GITHUB_MANIFEST_URL,
+            maxApkBytes = maxApkBytes
+        )
+    }.getOrNull()
+
+    /**
      * Checks whether the initial bytes of a downloaded file match the ZIP/APK local file header
      * (`PK\x03\x04`) and are not an HTML/XML webpage.
      */
@@ -393,7 +429,7 @@ object ApkUpdateValidator {
             return "Update manifest is missing a valid SHA-256 checksum."
         }
         if (manifest.apkSize > 0L && actualLength != manifest.apkSize) {
-            return "Downloaded APK size (${formatBytesAsMb(actualLength)}) did not match expected size (${formatBytesAsMb(manifest.apkSize)}). Incomplete file discarded."
+            return "Downloaded APK size (${formatBytesAsMb(actualLength)}, $actualLength bytes) did not match expected size (${formatBytesAsMb(manifest.apkSize)}, ${manifest.apkSize} bytes). Incomplete file discarded."
         }
         val actualSha256 = sha256Hex(file)
         if (!actualSha256.equals(manifest.apkSha256, ignoreCase = true)) {

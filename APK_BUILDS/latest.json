@@ -1,11 +1,12 @@
 {
   "packageName": "com.aistudio.samygrapher.kxrmvq",
-  "versionCode": 10,
-  "versionName": "1.9",
-  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v10.apk",
-  "apkSize": 27441748,
-  "apkSha256": "43f292653344dffa7040eb0c2285933fad9e65352fb10aa478d73d92dd8a1427",
+  "versionCode": 11,
+  "buildNumber": 11,
+  "versionName": "1.10",
+  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v11.apk",
+  "apkSize": 27441972,
+  "apkSha256": "f99b827fa130447b9b435366d448f571cc68b217adbb777bf95e28d1ff683c17",
   "signingCertSha256": "d8df06eb1b6bb364c0f647e3aeb4c780a9c9ec82c09625641893fcb9f7a706cd",
-  "releaseNotes": "Restored project-wise WhatsApp Client Delivery with Google Drive link input, 5 ready-made templates, saved client phone numbers, and editable message preview.",
-  "releaseDate": "2026-12-11T22:08:40Z"
+  "releaseNotes": "Added persistent top-bar update icon with badge, fixed APK byte-size mismatch root cause, and hardened exact byte-count & GitHub release verification.",
+  "releaseDate": "2026-12-11T22:20:23Z"
 }

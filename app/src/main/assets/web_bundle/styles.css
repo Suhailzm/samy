@@ -209,6 +209,25 @@ html, body {
   color: var(--orange-primary);
 }
 
+.icon-btn.update-header-btn {
+  position: relative;
+  background: var(--orange-soft);
+  border-color: var(--orange-border);
+  color: var(--orange-primary);
+  font-weight: 800;
+}
+
+.update-badge-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--danger-red);
+  border: 1.5px solid var(--card-surface);
+}
+
 .avatar-btn {
   width: 44px;
   height: 44px;

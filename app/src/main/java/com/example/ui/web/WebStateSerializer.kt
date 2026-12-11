@@ -1,5 +1,6 @@
 package com.example.ui.web
 
+import com.example.apkupdate.ApkUpdateManifest
 import com.example.data.*
 import com.example.viewmodel.TrackerUiState
 import com.google.firebase.auth.FirebaseUser
@@ -22,7 +23,8 @@ object WebStateSerializer {
         isDarkTheme: Boolean,
         isSubmitting: Boolean,
         bundleVersion: String,
-        bundleSource: String
+        bundleSource: String,
+        pendingApkUpdate: ApkUpdateManifest? = null
     ): String {
         val unlocked = state.amountsUnlocked
         val root = JSONObject()
@@ -37,6 +39,16 @@ object WebStateSerializer {
         root.put("nowTime24", FormatUtils.nowTime24())
         root.put("bundleVersion", bundleVersion)
         root.put("bundleSource", bundleSource)
+        root.put(
+            "pendingApkUpdate",
+            pendingApkUpdate?.let { pending ->
+                JSONObject().apply {
+                    put("versionName", pending.versionName)
+                    put("versionCode", pending.versionCode)
+                    put("releaseNotes", pending.releaseNotes)
+                }
+            } ?: JSONObject.NULL
+        )
 
         val userObj = JSONObject().apply {
             put("displayName", user.displayName?.takeIf { it.isNotBlank() } ?: "Studio Owner")

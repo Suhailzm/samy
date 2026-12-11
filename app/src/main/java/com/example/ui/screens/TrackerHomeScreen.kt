@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.apkupdate.ApkUpdateManifest
 import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.quickupdate.QuickUpdateDialog
@@ -69,7 +70,9 @@ fun TrackerHomeScreen(
     state: TrackerUiState,
     isSubmitting: Boolean,
     viewModel: TrackerViewModel,
-    onSignOutClick: () -> Unit
+    onSignOutClick: () -> Unit,
+    pendingApkUpdate: ApkUpdateManifest? = null,
+    onOpenPendingUpdate: () -> Unit = {}
 ) {
     val c = TrackerColors
     val context = LocalContext.current
@@ -309,6 +312,40 @@ fun TrackerHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Persistent Update Available Icon + Badge (stays visible until update is installed)
+                        if (pendingApkUpdate != null) {
+                            Surface(
+                                onClick = {
+                                    viewModel.recordUserActivity()
+                                    onOpenPendingUpdate()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = c.orangeSoftBg,
+                                border = BorderStroke(1.dp, c.orangeBorder),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("pending_update_icon_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.SystemUpdate,
+                                        contentDescription = "Update available v${pendingApkUpdate.versionName}",
+                                        tint = c.orangePrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 6.dp, end = 6.dp)
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(c.dangerRed)
+                                            .testTag("pending_update_badge")
+                                    )
+                                }
+                            }
+                        }
+
                         // Eye Button (Amount Privacy Lock)
                         Surface(
                             onClick = handleEyeClick,

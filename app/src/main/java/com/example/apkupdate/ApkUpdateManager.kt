@@ -26,6 +26,11 @@ interface DismissedUpdateStore {
     fun markVersionDismissed(versionCode: Int)
     fun getLastCheckTimestampMs(): Long = 0L
     fun recordCheckTimestampMs(timestampMs: Long) {}
+    fun getPendingManifestJson(): String? = null
+    fun savePendingManifestJson(json: String?) {}
+    fun clearPendingManifest() {
+        savePendingManifestJson(null)
+    }
 }
 
 class SharedPreferencesDismissedUpdateStore(context: Context) : DismissedUpdateStore {
@@ -49,10 +54,24 @@ class SharedPreferencesDismissedUpdateStore(context: Context) : DismissedUpdateS
         }
     }
 
+    override fun getPendingManifestJson(): String? =
+        prefs.getString(KEY_PENDING_MANIFEST_JSON, null)?.takeIf { it.isNotBlank() }
+
+    override fun savePendingManifestJson(json: String?) {
+        val editor = prefs.edit()
+        if (json.isNullOrBlank()) {
+            editor.remove(KEY_PENDING_MANIFEST_JSON)
+        } else {
+            editor.putString(KEY_PENDING_MANIFEST_JSON, json)
+        }
+        editor.apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "samygrapher_apk_update_prefs"
         private const val KEY_DISMISSED_VERSION_CODE = "dismissed_version_code"
         private const val KEY_LAST_CHECK_TIMESTAMP_MS = "last_check_timestamp_ms"
+        private const val KEY_PENDING_MANIFEST_JSON = "pending_update_manifest_json"
     }
 }
 
@@ -62,6 +81,9 @@ class InMemoryDismissedUpdateStore(initialDismissedVersionCode: Int = 0) : Dismi
 
     @Volatile
     private var lastCheckTimestampMs: Long = 0L
+
+    @Volatile
+    private var pendingManifestJson: String? = null
 
     override fun getDismissedVersionCode(): Int = dismissedVersionCode
 
@@ -77,6 +99,12 @@ class InMemoryDismissedUpdateStore(initialDismissedVersionCode: Int = 0) : Dismi
         if (timestampMs > 0L) {
             lastCheckTimestampMs = timestampMs
         }
+    }
+
+    override fun getPendingManifestJson(): String? = pendingManifestJson?.takeIf { it.isNotBlank() }
+
+    override fun savePendingManifestJson(json: String?) {
+        pendingManifestJson = json?.takeIf { it.isNotBlank() }
     }
 }
 
@@ -189,10 +217,14 @@ open class ConfigurableHttpUrlConnectionApkClient(
                 )
             }
 
-            // Read server's Content-Length when available, validate against the configurable upper limit,
-            // but NEVER blindly trust it — actual streamed bytes are always tracked independently.
+            // Read server's Content-Length when available, but NEVER blindly trust it:
+            // - Actual streamed bytes are always counted and capped at effectiveMaxBytes.
+            // - If expectedSize from the verified manifest is known and valid, prefer it for progress
+            //   and exact completion checks so unreliable proxy Content-Length headers do not falsely
+            //   reject a complete, valid APK.
             val headerContentLength = conn.contentLengthLong
-            if (headerContentLength > effectiveMaxBytes) {
+            val hasTrustedExpectedSize = expectedSize in 1L..effectiveMaxBytes
+            if (!hasTrustedExpectedSize && headerContentLength > effectiveMaxBytes) {
                 throw ApkDownloadValidationException(
                     "APK download size (${ApkUpdateValidator.formatBytesAsMb(headerContentLength)}) exceeds the maximum allowed limit (${ApkUpdateValidator.formatBytesAsMb(effectiveMaxBytes)})."
                 )
@@ -200,8 +232,8 @@ open class ConfigurableHttpUrlConnectionApkClient(
 
             // Use a reliable denominator for progress; pass -1L when total size is genuinely unknown.
             val progressTotalBytes: Long = when {
-                headerContentLength > 0L -> headerContentLength
-                expectedSize in 1L..effectiveMaxBytes -> expectedSize
+                hasTrustedExpectedSize -> expectedSize
+                headerContentLength in 1L..effectiveMaxBytes -> headerContentLength
                 else -> -1L
             }
 
@@ -277,15 +309,21 @@ open class ConfigurableHttpUrlConnectionApkClient(
                 }
                 throw ApkDownloadValidationException("Downloaded file is not a valid Android APK package.")
             }
-            if (headerContentLength > 0L && downloaded != headerContentLength) {
+            if (hasTrustedExpectedSize) {
+                if (downloaded != expectedSize) {
+                    throw ApkDownloadIncompleteException(
+                        "Downloaded APK size (${ApkUpdateValidator.formatBytesAsMb(downloaded)}, $downloaded bytes) did not match expected size (${ApkUpdateValidator.formatBytesAsMb(expectedSize)}, $expectedSize bytes). Incomplete file discarded."
+                    )
+                }
+            } else if (headerContentLength > 0L && downloaded != headerContentLength) {
                 throw ApkDownloadIncompleteException(
-                    "Download incomplete (${ApkUpdateValidator.formatBytesAsMb(downloaded)} of ${ApkUpdateValidator.formatBytesAsMb(headerContentLength)} received). Please retry."
+                    "Download incomplete (${ApkUpdateValidator.formatBytesAsMb(downloaded)}, $downloaded bytes of ${ApkUpdateValidator.formatBytesAsMb(headerContentLength)}, $headerContentLength bytes received). Please retry."
                 )
             }
             val actualDiskBytes = destFile.length()
             if (actualDiskBytes != downloaded) {
                 throw ApkDownloadIncompleteException(
-                    "Saved APK file was truncated on storage. Free up space and retry."
+                    "Saved APK file was truncated on storage ($actualDiskBytes of $downloaded bytes). Free up space and retry."
                 )
             }
             if (downloaded != lastReported || progressTotalBytes <= 0L) {
@@ -375,6 +413,37 @@ class ApkUpdateManager(
     }
 
     /**
+     * Returns the currently pending compatible update if `pending.versionCode > installedVersionCode`.
+     * Automatically clears the persisted pending update (and stale downloaded APK files) once the
+     * installed app reaches or exceeds the pending versionCode so the update icon disappears cleanly
+     * after successful installation.
+     */
+    fun getPendingUpdate(pinnedPublicKey: String = pinnedPublicKeyProvider()): ApkUpdateManifest? {
+        val raw = dismissedStore.getPendingManifestJson() ?: return null
+        val installed = resolveInstalledIdentity()
+        val installedPackageName = resolveInstalledPackageName(installed)
+        val installedVersionCode = resolveInstalledVersionCode(installed)
+
+        val cached = ApkUpdateValidator.parseCachedManifest(
+            rawJson = raw,
+            expectedPackageName = installedPackageName,
+            pinnedPublicKeyRaw = pinnedPublicKey,
+            maxApkBytes = maxApkBytes
+        )
+        if (cached == null || cached.versionCode.toLong() <= installedVersionCode) {
+            dismissedStore.clearPendingManifest()
+            pruneAllApks()
+            return null
+        }
+        val compat = ApkPackageCompatibilityChecker.verifyManifestCompatibility(installed, cached)
+        if (compat is ApkCompatibilityResult.Incompatible) {
+            dismissedStore.clearPendingManifest()
+            return null
+        }
+        return cached
+    }
+
+    /**
      * Checks for an update on app launch ([isColdStart] = true) or when returning to foreground
      * ([isColdStart] = false) while enforcing [throttleIntervalMs] between foreground checks.
      */
@@ -442,21 +511,29 @@ class ApkUpdateManager(
 
         // Strict version comparison: offer an update ONLY when remoteVersionCode > installedVersionCode
         if (manifest.versionCode.toLong() <= installedVersionCode) {
+            dismissedStore.clearPendingManifest()
+            pruneAllApks()
             return@withContext ApkUpdateCheckResult.UpToDate(installedVersionCode.toInt())
         }
 
         // Pre-offer package ID & signing certificate compatibility validation
         when (val preCheck = ApkPackageCompatibilityChecker.verifyManifestCompatibility(installed, manifest)) {
             is ApkCompatibilityResult.Incompatible -> {
+                dismissedStore.clearPendingManifest()
                 return@withContext ApkUpdateCheckResult.Skipped(preCheck.reason)
             }
             ApkCompatibilityResult.Compatible -> Unit
         }
 
-        // Never repeatedly show an update that the user already dismissed
+        // Persist the compatible pending update so the top-bar update icon stays visible even if
+        // the popup is dismissed ("Later") or the app is closed and reopened.
+        dismissedStore.savePendingManifestJson(manifest.toJsonString())
+
+        // Never repeatedly auto-open the popup for a version the user already dismissed
         if (isVersionDismissed(manifest.versionCode)) {
             return@withContext ApkUpdateCheckResult.Skipped(
-                "Update v${manifest.versionCode} was already dismissed by the user."
+                reason = "Update v${manifest.versionCode} was already dismissed by the user.",
+                pendingManifest = manifest
             )
         }
 
@@ -648,6 +725,14 @@ class ApkUpdateManager(
     private fun pruneOldApks(keepFileName: String) {
         updatesDir.listFiles()?.forEach { child ->
             if (child.isFile && child.name.endsWith(".apk") && child.name != keepFileName) {
+                runCatching { child.delete() }
+            }
+        }
+    }
+
+    private fun pruneAllApks() {
+        updatesDir.listFiles()?.forEach { child ->
+            if (child.isFile && child.name.endsWith(".apk")) {
                 runCatching { child.delete() }
             }
         }

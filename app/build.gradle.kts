@@ -180,6 +180,7 @@ val exportVersionedApk =
   tasks.register<Copy>("exportVersionedApk") {
     group = "build"
     description = "Copies the compiled signed APK into APK_BUILDS/SAMYGRAPHER_v<version>.apk"
+    dependsOn("assembleDebug")
     from(layout.buildDirectory.dir("outputs/apk/debug")) {
       include("*.apk")
       rename(".*\\.apk", targetApkFileName)
@@ -191,6 +192,7 @@ val exportVersionedReleaseApk =
   tasks.register<Copy>("exportVersionedReleaseApk") {
     group = "build"
     description = "Copies the compiled signed release APK into APK_BUILDS/SAMYGRAPHER_v<version>.apk"
+    mustRunAfter("packageRelease", "assembleRelease")
     from(layout.buildDirectory.dir("outputs/apk/release")) {
       include("*.apk")
       rename(".*\\.apk", targetApkFileName)
@@ -198,11 +200,10 @@ val exportVersionedReleaseApk =
     into(rootProject.layout.projectDirectory.dir("APK_BUILDS"))
   }
 
-tasks.matching { it.name == "packageDebug" || it.name == "assembleDebug" }.configureEach {
-  finalizedBy(exportVersionedApk)
-}
-
-tasks.matching { it.name == "packageRelease" || it.name == "assembleRelease" }.configureEach {
+// Keep exportVersionedApk as an explicit manual task only — never hook routine debug builds
+// (such as IDE/emulator packageDebug/assembleDebug) to overwrite APK_BUILDS/SAMYGRAPHER_v*.apk,
+// which caused byte-size and SHA-256 drift against APK_BUILDS/latest.json.
+tasks.matching { it.name == "assembleRelease" }.configureEach {
   finalizedBy(exportVersionedReleaseApk)
 }
 
