@@ -31,6 +31,30 @@ data class YearMonthFilter(
 
     fun isoPrefix(): String = String.format(Locale.US, "%04d-%02d", year, month)
 
+    fun previousMonth(): YearMonthFilter {
+        return if (month == 1) {
+            YearMonthFilter(year = (year - 1).coerceAtLeast(1970), month = 12)
+        } else {
+            YearMonthFilter(year = year, month = month - 1)
+        }
+    }
+
+    fun nextMonth(): YearMonthFilter {
+        return if (month == 12) {
+            YearMonthFilter(year = (year + 1).coerceAtMost(2200), month = 1)
+        } else {
+            YearMonthFilter(year = year, month = month + 1)
+        }
+    }
+
+    fun plusMonths(delta: Int): YearMonthFilter {
+        if (delta == 0) return this
+        val totalMonths = (year * 12 + (month - 1)) + delta
+        val targetYear = Math.floorDiv(totalMonths, 12).coerceIn(1970, 2200)
+        val targetMonth = Math.floorMod(totalMonths, 12) + 1
+        return YearMonthFilter(year = targetYear, month = targetMonth)
+    }
+
     override fun compareTo(other: YearMonthFilter): Int {
         val yearCmp = year.compareTo(other.year)
         return if (yearCmp != 0) yearCmp else month.compareTo(other.month)
@@ -43,6 +67,10 @@ data class YearMonthFilter(
         fun monthFullName(month: Int): String =
             if (month in 1..12) MONTH_NAMES_FULL[month - 1] else ""
 
+        fun currentMonth(todayIso: String = FormatUtils.todayIso()): YearMonthFilter {
+            return fromIsoDate(todayIso) ?: YearMonthFilter(year = 2026, month = 1)
+        }
+
         fun fromIsoDate(isoDate: String): YearMonthFilter? {
             val trimmed = isoDate.trim()
             if (!FormatUtils.isValidIsoDate(trimmed)) return null
@@ -53,6 +81,16 @@ data class YearMonthFilter(
         }
     }
 }
+
+@Immutable
+data class MonthlyDashboardData(
+    val selectedMonth: YearMonthFilter?,
+    val projects: List<TrackerProject>,
+    val shoots: List<TrackerShoot>,
+    val payments: List<TrackerPayment>,
+    val dashboard: DashboardMetrics,
+    val paymentBadges: Map<String, PaymentBadgeStatus>
+)
 
 @Immutable
 data class DateRangeSummary(
@@ -136,13 +174,125 @@ object ProjectFilterAndInvoice {
     }
 
     /**
+     * Resolves a project's canonical ISO date (`yyyy-MM-dd`) for Monthly Dashboard bucketing
+     * using actual project dates and existing workflow status history (never relying solely on
+     * creation timestamps, and assigning every unique project to ONE month so no project or
+     * earning is ever duplicated across months):
+     *
+     * - Completed editing projects (`EDITED`, `CLIENT_KO_BHEJA`, `CLIENT_NE_CHANGES_DIYE`,
+     *   `CHANGES_HO_GAYE`, `PROJECT_CLOSE`): prefers actual editing completion date (`editedAt`,
+     *   `editedDate`, or non-undo status history completion entry), then direct-close `closedAt`
+     *   or workflow stage timestamps, falling back to `editDate` and lastly `createdAt`.
+     * - Pending / in-progress projects (`EDITING_CHAL_RAHI_HAI`): uses actual `editDate`, falling
+     *   back to non-undo status history date and lastly `createdAt`.
+     */
+    fun effectiveDashboardDateIso(project: TrackerProject): String {
+        if (project.isEditingEarned()) {
+            val editedAtDate = FormatUtils.extractDatePart(project.editedAt)
+            if (FormatUtils.isValidIsoDate(editedAtDate)) return editedAtDate
+
+            val editedDateLegacy = project.editedDate.trim()
+            if (FormatUtils.isValidIsoDate(editedDateLegacy)) return editedDateLegacy
+
+            val historyEditedDate = latestHistoryDateForStage(project.history, ProjectStage.EDITED)
+            if (FormatUtils.isValidIsoDate(historyEditedDate)) return historyEditedDate
+
+            val closedAtDate = FormatUtils.extractDatePart(project.closedAt)
+            if (FormatUtils.isValidIsoDate(closedAtDate)) return closedAtDate
+
+            val historyClosedDate = latestHistoryDateForStage(project.history, ProjectStage.PROJECT_CLOSE)
+            if (FormatUtils.isValidIsoDate(historyClosedDate)) return historyClosedDate
+
+            val stageCandidates = listOf(
+                FormatUtils.extractDatePart(project.changesDoneAt),
+                FormatUtils.extractDatePart(project.changesRequestedAt),
+                FormatUtils.extractDatePart(project.sentToClientAt)
+            )
+            for (candidate in stageCandidates) {
+                if (FormatUtils.isValidIsoDate(candidate)) return candidate
+            }
+
+            val editDate = project.editDate.trim()
+            if (FormatUtils.isValidIsoDate(editDate)) return editDate
+
+            return FormatUtils.timestampToIsoDate(project.createdAt)
+        }
+
+        val primaryEditDate = project.editDate.trim()
+        if (FormatUtils.isValidIsoDate(primaryEditDate)) return primaryEditDate
+
+        val latestHistoryDate = latestNonUndoHistoryDate(project.history)
+        if (FormatUtils.isValidIsoDate(latestHistoryDate)) return latestHistoryDate
+
+        return FormatUtils.timestampToIsoDate(project.createdAt)
+    }
+
+    private fun latestHistoryDateForStage(history: List<ProjectLogEntry>, stage: ProjectStage): String {
+        for (entry in history.asReversed()) {
+            if (entry.action.startsWith("Pichhla step", ignoreCase = true)) continue
+            val matchesStage = entry.toStage.equals(stage.name, ignoreCase = true) ||
+                entry.action.equals(stage.label, ignoreCase = true) ||
+                (stage == ProjectStage.PROJECT_CLOSE && entry.action.contains("close", ignoreCase = true))
+            if (!matchesStage) continue
+            val iso = FormatUtils.extractIsoDateFromLogEntry(entry)
+            if (FormatUtils.isValidIsoDate(iso)) return iso
+        }
+        return ""
+    }
+
+    private fun latestNonUndoHistoryDate(history: List<ProjectLogEntry>): String {
+        for (entry in history.asReversed()) {
+            if (entry.action.startsWith("Pichhla step", ignoreCase = true)) continue
+            val iso = FormatUtils.extractIsoDateFromLogEntry(entry)
+            if (FormatUtils.isValidIsoDate(iso)) return iso
+        }
+        return ""
+    }
+
+    fun effectiveShootDateIso(shoot: TrackerShoot): String {
+        val primary = shoot.shootDate.trim()
+        if (FormatUtils.isValidIsoDate(primary)) return primary
+        return FormatUtils.timestampToIsoDate(shoot.createdAt)
+    }
+
+    fun effectivePaymentDateIso(payment: TrackerPayment): String {
+        val primary = payment.date.trim()
+        if (FormatUtils.isValidIsoDate(primary)) return primary
+        return FormatUtils.timestampToIsoDate(payment.createdAt)
+    }
+
+    /**
      * Extracts all distinct Year-Month buckets present in existing projects, newest first.
      */
     fun availableProjectMonths(projects: List<TrackerProject>): List<YearMonthFilter> {
         val seen = LinkedHashSet<YearMonthFilter>()
         for (p in projects) {
-            val ym = YearMonthFilter.fromIsoDate(effectiveProjectDateIso(p))
+            val ym = YearMonthFilter.fromIsoDate(effectiveDashboardDateIso(p))
             if (ym != null) seen.add(ym)
+        }
+        return seen.sortedDescending()
+    }
+
+    /**
+     * Extracts all distinct Year-Month buckets across projects, shoots, and payments,
+     * always including [currentMonth] so a brand-new calendar month is immediately selectable.
+     */
+    fun availableDashboardMonths(
+        projects: List<TrackerProject>,
+        shoots: List<TrackerShoot>,
+        payments: List<TrackerPayment>,
+        currentMonth: YearMonthFilter = YearMonthFilter.currentMonth()
+    ): List<YearMonthFilter> {
+        val seen = LinkedHashSet<YearMonthFilter>()
+        seen.add(currentMonth)
+        for (p in projects) {
+            YearMonthFilter.fromIsoDate(effectiveDashboardDateIso(p))?.let { seen.add(it) }
+        }
+        for (s in shoots) {
+            YearMonthFilter.fromIsoDate(effectiveShootDateIso(s))?.let { seen.add(it) }
+        }
+        for (pay in payments) {
+            YearMonthFilter.fromIsoDate(effectivePaymentDateIso(pay))?.let { seen.add(it) }
         }
         return seen.sortedDescending()
     }
@@ -152,19 +302,27 @@ object ProjectFilterAndInvoice {
      */
     fun availableProjectYears(
         projects: List<TrackerProject>,
-        todayIso: String = FormatUtils.todayIso()
+        todayIso: String = FormatUtils.todayIso(),
+        shoots: List<TrackerShoot> = emptyList(),
+        payments: List<TrackerPayment> = emptyList()
     ): List<Int> {
         val years = LinkedHashSet<Int>()
         YearMonthFilter.fromIsoDate(todayIso)?.let { years.add(it.year) }
         for (p in projects) {
-            YearMonthFilter.fromIsoDate(effectiveProjectDateIso(p))?.let { years.add(it.year) }
+            YearMonthFilter.fromIsoDate(effectiveDashboardDateIso(p))?.let { years.add(it.year) }
+        }
+        for (s in shoots) {
+            YearMonthFilter.fromIsoDate(effectiveShootDateIso(s))?.let { years.add(it.year) }
+        }
+        for (pay in payments) {
+            YearMonthFilter.fromIsoDate(effectivePaymentDateIso(pay))?.let { years.add(it.year) }
         }
         return years.sortedDescending()
     }
 
     /**
-     * Filters projects to a selected Year+Month and sorts them by their existing project date (newest first).
-     * When [monthFilter] is null ("All Months"), returns all deduplicated projects intact.
+     * Filters projects to a selected Year+Month using actual project dates & workflow status history,
+     * sorted newest first. When [monthFilter] is null ("All Months"), returns all deduplicated projects.
      */
     fun filterAndSortProjectsByMonth(
         projects: List<TrackerProject>,
@@ -174,14 +332,87 @@ object ProjectFilterAndInvoice {
         if (monthFilter == null) return deduped
         return deduped
             .filter { p ->
-                val ym = YearMonthFilter.fromIsoDate(effectiveProjectDateIso(p))
+                val ym = YearMonthFilter.fromIsoDate(effectiveDashboardDateIso(p))
                 ym == monthFilter
             }
             .sortedWith(
-                compareByDescending<TrackerProject> { effectiveProjectDateIso(it) }
+                compareByDescending<TrackerProject> { effectiveDashboardDateIso(it) }
                     .thenByDescending { it.editedSortKey() }
                     .thenByDescending { it.createdAt?.seconds ?: 0L }
             )
+    }
+
+    /**
+     * Filters shoots strictly to [monthFilter] using actual `shootDate` (never mutating records).
+     */
+    fun filterShootsByMonth(
+        shoots: List<TrackerShoot>,
+        monthFilter: YearMonthFilter?
+    ): List<TrackerShoot> {
+        val deduped = deduplicateShoots(shoots)
+        if (monthFilter == null) return deduped
+        return deduped
+            .filter { s ->
+                val ym = YearMonthFilter.fromIsoDate(effectiveShootDateIso(s))
+                ym == monthFilter
+            }
+            .sortedWith(
+                compareByDescending<TrackerShoot> { effectiveShootDateIso(it) }
+                    .thenByDescending { it.createdAt?.seconds ?: 0L }
+            )
+    }
+
+    /**
+     * Filters payments strictly to [monthFilter] using actual payment `date` (never mutating records).
+     */
+    fun filterPaymentsByMonth(
+        payments: List<TrackerPayment>,
+        monthFilter: YearMonthFilter?
+    ): List<TrackerPayment> {
+        val deduped = deduplicatePayments(payments)
+        if (monthFilter == null) return deduped
+        return deduped
+            .filter { pay ->
+                val ym = YearMonthFilter.fromIsoDate(effectivePaymentDateIso(pay))
+                ym == monthFilter
+            }
+            .sortedWith(
+                compareByDescending<TrackerPayment> { effectivePaymentDateIso(it) }
+                    .thenByDescending { it.createdAt?.seconds ?: 0L }
+            )
+    }
+
+    /**
+     * Computes a completely consistent Monthly Dashboard snapshot (projects, shoots, payments,
+     * Editing & Shoot earnings metrics, and payment badges) for [monthFilter] (or All Months if null).
+     * Strictly read-only — preserves all historical records in every other month untouched.
+     */
+    fun computeMonthlyDashboardData(
+        projects: List<TrackerProject>,
+        shoots: List<TrackerShoot>,
+        payments: List<TrackerPayment>,
+        monthFilter: YearMonthFilter?
+    ): MonthlyDashboardData {
+        val monthProjects = filterAndSortProjectsByMonth(projects, monthFilter)
+        val monthShoots = filterShootsByMonth(shoots, monthFilter)
+        val monthPayments = filterPaymentsByMonth(payments, monthFilter)
+        val dashboard = FormatUtils.computeDashboardMetrics(
+            projects = monthProjects,
+            shoots = monthShoots,
+            payments = monthPayments
+        )
+        val paymentBadges = FormatUtils.computeProjectPaymentBadges(
+            projects = monthProjects,
+            payments = monthPayments
+        )
+        return MonthlyDashboardData(
+            selectedMonth = monthFilter,
+            projects = monthProjects,
+            shoots = monthShoots,
+            payments = monthPayments,
+            dashboard = dashboard,
+            paymentBadges = paymentBadges
+        )
     }
 
     /**
@@ -505,5 +736,15 @@ object ProjectFilterAndInvoice {
     private fun deduplicateProjects(projects: List<TrackerProject>): List<TrackerProject> {
         val seenIds = HashSet<String>(projects.size)
         return projects.filter { p -> p.id.isBlank() || seenIds.add(p.id) }
+    }
+
+    private fun deduplicateShoots(shoots: List<TrackerShoot>): List<TrackerShoot> {
+        val seenIds = HashSet<String>(shoots.size)
+        return shoots.filter { s -> s.id.isBlank() || seenIds.add(s.id) }
+    }
+
+    private fun deduplicatePayments(payments: List<TrackerPayment>): List<TrackerPayment> {
+        val seenIds = HashSet<String>(payments.size)
+        return payments.filter { p -> p.id.isBlank() || seenIds.add(p.id) }
     }
 }

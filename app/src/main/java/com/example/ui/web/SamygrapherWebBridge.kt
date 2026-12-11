@@ -84,6 +84,20 @@ class SamygrapherWebBridge(
     }
 
     @JavascriptInterface
+    fun stepDashboardMonth(deltaMonths: Int) {
+        onMain {
+            viewModel.stepDashboardMonth(deltaMonths.coerceIn(-12, 12))
+        }
+    }
+
+    @JavascriptInterface
+    fun selectCurrentMonth() {
+        onMain {
+            viewModel.selectCurrentMonth()
+        }
+    }
+
+    @JavascriptInterface
     fun updateDateRange(startIso: String?, endIso: String?) {
         onMain {
             viewModel.updateDateRange(startIso.orEmpty(), endIso.orEmpty())

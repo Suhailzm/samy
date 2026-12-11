@@ -131,6 +131,38 @@ object FormatUtils {
         return if (idx > 0) trimmed.substring(0, idx) else trimmed.take(10)
     }
 
+    /**
+     * Extracts a `yyyy-MM-dd` ISO date from an existing status history entry,
+     * preferring `eventAt` ("yyyy-MM-dd'T'HH:mm") and falling back to legacy display `timestamp`
+     * ("dd MMM yyyy, hh:mm a" or "dd MMM yyyy").
+     */
+    fun extractIsoDateFromLogEntry(entry: ProjectLogEntry): String {
+        val fromEvent = extractDatePart(entry.eventAt)
+        if (isValidIsoDate(fromEvent)) return fromEvent
+
+        val rawTs = entry.timestamp.trim()
+        if (rawTs.isBlank()) return ""
+        val parsed = try {
+            synchronized(displayDateTimeFormat) { displayDateTimeFormat.parse(rawTs) }
+        } catch (_: Exception) {
+            try {
+                synchronized(displayDateFormat) { displayDateFormat.parse(rawTs.substringBefore(",").trim()) }
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return ""
+        return synchronized(isoDateFormat) { isoDateFormat.format(parsed) }
+    }
+
+    /**
+     * Converts a Firestore Timestamp to local `yyyy-MM-dd` ISO date (last-resort fallback only
+     * when explicit project/shoot/payment dates are blank).
+     */
+    fun timestampToIsoDate(timestamp: com.google.firebase.Timestamp?): String {
+        val date = timestamp?.toDate() ?: return ""
+        return synchronized(isoDateFormat) { isoDateFormat.format(date) }
+    }
+
     fun nowLogTimestamp(): String = synchronized(logTimestampFormat) {
         logTimestampFormat.format(Date())
     }

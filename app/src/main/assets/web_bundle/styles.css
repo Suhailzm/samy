@@ -1021,3 +1021,86 @@ html, body {
   font-weight: 800;
 }
 
+/* Monthly Dashboard Switcher Bar */
+.month-dashboard-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: var(--card-surface);
+  border: 1px solid var(--card-border);
+}
+
+.month-nav-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 11px;
+  border: 1px solid var(--card-border);
+  background: var(--surface-soft);
+  color: var(--ink-primary);
+  font-size: 22px;
+  line-height: 1;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.month-dashboard-center {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  text-align: center;
+}
+
+.month-dashboard-title {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ink-primary);
+  letter-spacing: 0.2px;
+}
+
+.month-dashboard-sub {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.month-status-pill.current {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--orange-soft);
+  color: var(--orange-primary);
+  border: 1px solid var(--orange-border);
+}
+
+.month-return-btn {
+  border: 1px solid var(--orange-border);
+  background: var(--orange-soft);
+  color: var(--orange-primary);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.month-scope-tag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  margin-left: 4px;
+}
+
+

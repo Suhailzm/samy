@@ -376,9 +376,12 @@
       "  </div>" +
       "</header>" +
 
+      // A0. Monthly Dashboard Bar (automatically defaults to current calendar month)
+      renderMonthlyDashboardBar() +
+
       // A1. Separate Total Editing Earnings Section
       '<section class="earnings-section" aria-label="Total Editing Earnings">' +
-      '  <div class="section-dot-title"><span class="dot orange"></span>Total Editing Earnings</div>' +
+      '  <div class="section-dot-title"><span class="dot orange"></span>Total Editing Earnings' + renderActiveMonthScopeTag() + "</div>" +
       '  <div class="summary-grid">' +
       '    <div class="summary-card"><span class="summary-card-label">Total projects</span><span class="summary-card-value c-ink">' + escapeHtml(dEdit.totalProjects) + "</span></div>" +
       '    <div class="summary-card"><span class="summary-card-label">Edited projects</span><span class="summary-card-value c-orange">' + escapeHtml(dEdit.editedProjectsCount) + "</span></div>" +
@@ -395,7 +398,7 @@
 
       // A2. Separate Shoot Earnings Section
       '<section class="earnings-section" aria-label="Shoot Earnings">' +
-      '  <div class="section-dot-title"><span class="dot blue"></span>Shoot Earnings</div>' +
+      '  <div class="section-dot-title"><span class="dot blue"></span>Shoot Earnings' + renderActiveMonthScopeTag() + "</div>" +
       '  <div class="summary-grid">' +
       '    <div class="summary-card"><span class="summary-card-label">Total shoots</span><span class="summary-card-value c-blue">' + escapeHtml(dShoot.totalShoots) + "</span></div>" +
       '    <button type="button" class="summary-card" data-action="unlock-amount"><span class="summary-card-label">Shoot se kamaya</span><span class="summary-card-value c-blue">' + escapeHtml(dShoot.shootTotalEarned) + "</span></button>" +
@@ -524,6 +527,39 @@
     var today = getTodayIso();
     var yr = parseInt(today.slice(0, 4), 10);
     return isFinite(yr) ? yr : 2026;
+  }
+
+  function renderActiveMonthScopeTag() {
+    var sel = state && state.selectedMonthFilter ? state.selectedMonthFilter : null;
+    var label = sel ? sel.label : "All Months";
+    return ' <span class="month-scope-tag">&bull; ' + escapeHtml(label) + "</span>";
+  }
+
+  function renderMonthlyDashboardBar() {
+    var sel = state && state.selectedMonthFilter ? state.selectedMonthFilter : null;
+    var cur = state && state.currentCalendarMonth ? state.currentCalendarMonth : null;
+    var isCurrent = Boolean(state && state.isViewingCurrentMonth);
+    var titleText = sel ? (sel.fullLabel || sel.label) : "All Months";
+    var badgeHtml = "";
+    if (isCurrent) {
+      badgeHtml = '<span class="month-status-pill current">Current Month</span>';
+    } else if (cur) {
+      badgeHtml =
+        '<button type="button" class="month-return-btn" data-action="select-current-month">' +
+        "This Month (" + escapeHtml(cur.label) + ")" +
+        "</button>";
+    }
+
+    return (
+      '<section class="month-dashboard-bar" aria-label="Monthly Dashboard">' +
+      '  <button type="button" class="month-nav-btn" data-action="step-month" data-delta="-1" aria-label="Previous month">&#8249;</button>' +
+      '  <div class="month-dashboard-center">' +
+      '    <div class="month-dashboard-title">' + escapeHtml(titleText) + "</div>" +
+      '    <div class="month-dashboard-sub">' + badgeHtml + "</div>" +
+      "  </div>" +
+      '  <button type="button" class="month-nav-btn" data-action="step-month" data-delta="1" aria-label="Next month">&#8250;</button>' +
+      "</section>"
+    );
   }
 
   function renderMonthAndDateRangeSection() {
@@ -949,6 +985,19 @@
       if (yr > 0) pickerYearOverride = yr;
       if (native() && typeof native().selectMonthFilter === "function") {
         native().selectMonthFilter(yr, mo);
+      }
+      return;
+    }
+    if (action === "step-month") {
+      var delta = parseInt(target.getAttribute("data-delta"), 10) || 0;
+      if (delta !== 0 && native() && typeof native().stepDashboardMonth === "function") {
+        native().stepDashboardMonth(delta);
+      }
+      return;
+    }
+    if (action === "select-current-month") {
+      if (native() && typeof native().selectCurrentMonth === "function") {
+        native().selectCurrentMonth();
       }
       return;
     }

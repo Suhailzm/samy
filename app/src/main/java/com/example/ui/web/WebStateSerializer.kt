@@ -84,6 +84,15 @@ object WebStateSerializer {
         root.put("filteredPayments", serializePayments(state.filteredPayments, unlocked))
 
         // Month-wise & Custom Date Range Filter state
+        val currentCalMonth = state.currentCalendarMonth
+        root.put("currentCalendarMonth", JSONObject().apply {
+            put("year", currentCalMonth.year)
+            put("month", currentCalMonth.month)
+            put("label", currentCalMonth.shortLabel())
+            put("fullLabel", currentCalMonth.fullLabel())
+        })
+        root.put("isViewingCurrentMonth", state.isViewingCurrentMonth)
+
         val selectedMonthObj = state.selectedMonthFilter?.let { ym ->
             JSONObject().apply {
                 put("year", ym.year)

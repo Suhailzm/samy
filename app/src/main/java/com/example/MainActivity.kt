@@ -170,12 +170,14 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
         }
     )
 
-    // Auto-hide amounts immediately when app goes to background
+    // Auto-hide amounts on background and auto-switch dashboard month when a new calendar month starts
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 viewModel.lockAmounts()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshCalendarMonthIfNeeded()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

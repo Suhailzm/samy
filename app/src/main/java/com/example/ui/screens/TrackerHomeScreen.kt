@@ -421,14 +421,117 @@ fun TrackerHomeScreen(
                 }
             }
 
+            // A0. Monthly Dashboard Switcher Bar (automatically defaults to current calendar month)
+            item(key = "monthly_dashboard_bar", contentType = "monthly_dashboard_bar") {
+                val activeMonthLabel = state.selectedMonthFilter?.fullLabel() ?: "All Months"
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = c.cardSurface,
+                    border = BorderStroke(1.dp, c.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("monthly_dashboard_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Surface(
+                            onClick = { viewModel.stepDashboardMonth(-1) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.surfaceSoft,
+                            border = BorderStroke(1.dp, c.cardBorder),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("dashboard_prev_month_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Previous month",
+                                    tint = c.inkPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = activeMonthLabel,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = c.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            if (state.isViewingCurrentMonth) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = c.orangeSoftBg,
+                                    border = BorderStroke(1.dp, c.orangeBorder)
+                                ) {
+                                    Text(
+                                        text = "Current Month",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = c.orangePrimary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    onClick = { viewModel.selectCurrentMonth() },
+                                    shape = RoundedCornerShape(50),
+                                    color = c.orangeSoftBg,
+                                    border = BorderStroke(1.dp, c.orangeBorder),
+                                    modifier = Modifier.testTag("dashboard_current_month_button")
+                                ) {
+                                    Text(
+                                        text = "This Month (${state.currentCalendarMonth.shortLabel()})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = c.orangePrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = { viewModel.stepDashboardMonth(1) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.surfaceSoft,
+                            border = BorderStroke(1.dp, c.cardBorder),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("dashboard_next_month_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Next month",
+                                    tint = c.inkPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // A1. Separate Total Editing Earnings Section
             item(key = "editing_earnings_section", contentType = "earnings_section") {
+                val monthScope = state.selectedMonthFilter?.shortLabel() ?: "All Months"
                 Column(
                     modifier = Modifier.testTag("editing_earnings_section"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     EarningsSectionLabel(
-                        title = "Total Editing Earnings",
+                        title = "Total Editing Earnings • $monthScope",
                         dotColor = c.orangePrimary
                     )
                     editingGridCards.chunked(2).forEach { rowItems ->
@@ -455,12 +558,13 @@ fun TrackerHomeScreen(
 
             // A2. Separate Shoot Earnings Section (NEVER mixed with Editing)
             item(key = "shoot_earnings_section", contentType = "earnings_section") {
+                val monthScope = state.selectedMonthFilter?.shortLabel() ?: "All Months"
                 Column(
                     modifier = Modifier.testTag("shoot_earnings_section"),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     EarningsSectionLabel(
-                        title = "Shoot Earnings",
+                        title = "Shoot Earnings • $monthScope",
                         dotColor = c.shootBlue
                     )
                     shootGridCards.chunked(2).forEach { rowItems ->

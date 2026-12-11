@@ -117,7 +117,8 @@ data class TrackerUiState(
     val paymentBadges: Map<String, PaymentBadgeStatus> = emptyMap(),
     val searchQuery: String = "",
     val selectedStageFilter: ProjectStage? = null, // null = "Sab"
-    val selectedMonthFilter: YearMonthFilter? = null, // null = "All Months"
+    val currentCalendarMonth: YearMonthFilter = YearMonthFilter.currentMonth(),
+    val selectedMonthFilter: YearMonthFilter? = currentCalendarMonth, // defaults automatically to current calendar month; null = "All Months"
     val availableMonths: List<YearMonthFilter> = emptyList(),
     val availableYears: List<Int> = emptyList(),
     val dateRangeStart: String = "",
@@ -133,6 +134,9 @@ data class TrackerUiState(
     val isDateRangeActive: Boolean
         get() = dateRangeSummary?.isValidRange == true
 
+    val isViewingCurrentMonth: Boolean
+        get() = selectedMonthFilter == currentCalendarMonth
+
     val showGeneralProjectsSection: Boolean
         get() = selectedStageFilter != ProjectStage.EDITED
 
@@ -145,6 +149,7 @@ private data class ProjectFilterCriteria(
     val searchQuery: String,
     val stageFilter: ProjectStage?,
     val monthFilter: YearMonthFilter?,
+    val currentCalendarMonth: YearMonthFilter,
     val dateRangeStart: String,
     val dateRangeEnd: String
 )
@@ -154,24 +159,22 @@ private data class ComputedFirestoreData(
     val shoots: List<TrackerShoot>,
     val payments: List<TrackerPayment>,
     val privacy: PrivacyLockSettings,
-    val dashboard: DashboardMetrics,
-    val paymentBadges: Map<String, PaymentBadgeStatus>,
-    val stageCounts: Map<ProjectStage?, Int>,
-    val sortedEditedProjects: List<TrackerProject>,
-    val dedupedProjects: List<TrackerProject>,
-    val availableMonths: List<YearMonthFilter>,
-    val availableYears: List<Int>
+    val allTimeDashboard: DashboardMetrics,
+    val dedupedProjects: List<TrackerProject>
 )
 
 class TrackerViewModel(
     private val repository: TrackerRepository,
     private val currentUserId: String,
-    initialUser: FirebaseUser
+    initialUser: FirebaseUser,
+    private val todayIsoProvider: () -> String = { FormatUtils.todayIso() }
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
     private val _selectedStageFilter = MutableStateFlow<ProjectStage?>(null)
-    private val _selectedMonthFilter = MutableStateFlow<YearMonthFilter?>(null)
+    private val _currentCalendarMonth = MutableStateFlow(YearMonthFilter.currentMonth(todayIsoProvider()))
+    private val _selectedMonthFilter = MutableStateFlow<YearMonthFilter?>(_currentCalendarMonth.value)
+    private var userPinnedCustomMonth: Boolean = false
     private val _dateRangeStart = MutableStateFlow("")
     private val _dateRangeEnd = MutableStateFlow("")
     private val _amountsUnlocked = MutableStateFlow(false)
@@ -231,24 +234,14 @@ class TrackerViewModel(
     ) { projects, shoots, payments, privacy ->
         latestAutoLockSeconds = privacy.autoLockSeconds.coerceIn(10, 3600)
         val dedupedProjects = projects.distinctBy { it.id }
-        val metrics = FormatUtils.computeDashboardMetrics(dedupedProjects, shoots, payments)
-        val badges = FormatUtils.computeProjectPaymentBadges(dedupedProjects, payments)
-        val counts = computeStageCounts(dedupedProjects)
-        val sortedEdited = FormatUtils.sortEditedProjectsNewestFirst(dedupedProjects)
-        val availableMonths = ProjectFilterAndInvoice.availableProjectMonths(dedupedProjects)
-        val availableYears = ProjectFilterAndInvoice.availableProjectYears(dedupedProjects)
+        val allTimeMetrics = FormatUtils.computeDashboardMetrics(dedupedProjects, shoots, payments)
         ComputedFirestoreData(
             projects = dedupedProjects,
             shoots = shoots,
             payments = payments,
             privacy = privacy,
-            dashboard = metrics,
-            paymentBadges = badges,
-            stageCounts = counts,
-            sortedEditedProjects = sortedEdited,
-            dedupedProjects = dedupedProjects,
-            availableMonths = availableMonths,
-            availableYears = availableYears
+            allTimeDashboard = allTimeMetrics,
+            dedupedProjects = dedupedProjects
         )
     }
         .onEach { data -> lastLoadedData = data }
@@ -258,26 +251,25 @@ class TrackerViewModel(
         _searchQuery,
         _selectedStageFilter,
         _selectedMonthFilter,
-        _dateRangeStart,
-        _dateRangeEnd
-    ) { query, stageFilter, monthFilter, rangeStart, rangeEnd ->
+        _currentCalendarMonth,
+        combine(_dateRangeStart, _dateRangeEnd) { start, end -> start to end }
+    ) { query, stageFilter, monthFilter, currentCalMonth, rangePair ->
         ProjectFilterCriteria(
             searchQuery = query,
             stageFilter = stageFilter,
             monthFilter = monthFilter,
-            dateRangeStart = rangeStart,
-            dateRangeEnd = rangeEnd
+            currentCalendarMonth = currentCalMonth,
+            dateRangeStart = rangePair.first,
+            dateRangeEnd = rangePair.second
         )
     }
 
     /**
-     * Stage 2: Fast UI state assembly off the main thread. Typing in search or changing filter
-     * reuses pre-computed dashboard metrics, payment badges, stage counts, and Edited sort order.
-     *
-     * On initial cold launch, `lastLoadedData` is null so the loading indicator displays normally.
-     * When returning from background after `WhileSubscribed` pauses Firestore listeners, `onStart`
-     * replays `lastLoadedData` immediately so `isLoading` never flips back to true and the live
-     * WebView workspace is preserved in place without reloading.
+     * Stage 2: Monthly Dashboard & UI state assembly off the main thread.
+     * - Automatically scopes all dashboard cards, earnings, pending/completed work, stage counts,
+     *   projects, shoots, payments, and payment badges to the active calendar month (or selected month).
+     * - Preserves all historical records in `projects`, `shoots`, `payments` untouched for previous
+     *   month browsing, custom date range invoicing, and full JSON backups.
      */
     val uiState: StateFlow<TrackerUiState> = combine(
         computedFirestoreFlow.onStart { emit(lastLoadedData) },
@@ -288,6 +280,7 @@ class TrackerViewModel(
         val query = criteria.searchQuery
         val stageFilter = criteria.stageFilter
         val monthFilter = criteria.monthFilter
+        val currentCalMonth = criteria.currentCalendarMonth
         val rangeStart = criteria.dateRangeStart
         val rangeEnd = criteria.dateRangeEnd
 
@@ -297,6 +290,7 @@ class TrackerViewModel(
                 errorMessage = streamErr,
                 searchQuery = query,
                 selectedStageFilter = stageFilter,
+                currentCalendarMonth = currentCalMonth,
                 selectedMonthFilter = monthFilter,
                 dateRangeStart = rangeStart,
                 dateRangeEnd = rangeEnd,
@@ -304,6 +298,28 @@ class TrackerViewModel(
             )
         } else {
             val q = query.trim()
+
+            // Compute strictly scoped Monthly Dashboard data for the selected month (default: current calendar month)
+            val monthlyData = ProjectFilterAndInvoice.computeMonthlyDashboardData(
+                projects = data.dedupedProjects,
+                shoots = data.shoots,
+                payments = data.payments,
+                monthFilter = monthFilter
+            )
+
+            val availableMonths = ProjectFilterAndInvoice.availableDashboardMonths(
+                projects = data.dedupedProjects,
+                shoots = data.shoots,
+                payments = data.payments,
+                currentMonth = currentCalMonth
+            )
+            val availableYears = ProjectFilterAndInvoice.availableProjectYears(
+                projects = data.dedupedProjects,
+                todayIso = todayIsoProvider(),
+                shoots = data.shoots,
+                payments = data.payments
+            )
+
             val rangeSummary = if (rangeStart.isNotBlank() || rangeEnd.isNotBlank()) {
                 ProjectFilterAndInvoice.computeDateRangeSummary(
                     projects = data.dedupedProjects,
@@ -311,44 +327,28 @@ class TrackerViewModel(
                     startDateIso = rangeStart,
                     endDateIso = rangeEnd,
                     shoots = data.shoots,
-                    dashboard = data.dashboard
+                    dashboard = data.allTimeDashboard
                 )
             } else {
                 null
             }
 
             val hasActiveDateRange = rangeSummary?.isValidRange == true
-            val hasMonthOrRangeFilter = hasActiveDateRange || monthFilter != null
-
-            val dateFilteredProjects: List<TrackerProject> = when {
-                hasActiveDateRange -> rangeSummary!!.projects
-                monthFilter != null -> ProjectFilterAndInvoice.filterAndSortProjectsByMonth(
-                    projects = data.dedupedProjects,
-                    monthFilter = monthFilter
-                )
-                else -> data.dedupedProjects
-            }
-
-            val activeStageCounts = if (hasMonthOrRangeFilter) {
-                computeStageCounts(dateFilteredProjects)
+            val activeProjectsForList: List<TrackerProject> = if (hasActiveDateRange) {
+                rangeSummary!!.projects
             } else {
-                data.stageCounts
+                monthlyData.projects
             }
 
-            val commonEdited = if (hasMonthOrRangeFilter) {
-                dateFilteredProjects.filter { p ->
-                    p.stageEnum() == ProjectStage.EDITED && p.matchesNormalizedQuery(q)
-                }
-            } else if (q.isEmpty()) {
-                data.sortedEditedProjects
-            } else {
-                data.sortedEditedProjects.filter { it.matchesNormalizedQuery(q) }
-            }
+            val activeStageCounts = computeStageCounts(activeProjectsForList)
+
+            val commonEdited = FormatUtils.sortEditedProjectsNewestFirst(activeProjectsForList)
+                .filter { it.matchesNormalizedQuery(q) }
 
             val general = if (stageFilter == ProjectStage.EDITED) {
                 emptyList()
             } else {
-                dateFilteredProjects.filter { p ->
+                activeProjectsForList.filter { p ->
                     val stage = p.stageEnum()
                     val matchesStage = if (stageFilter == null) {
                         stage != ProjectStage.EDITED
@@ -359,8 +359,8 @@ class TrackerViewModel(
                 }
             }
 
-            val shootsFiltered = computeFilteredShoots(data.shoots, q)
-            val paymentsFiltered = computeFilteredPayments(data.payments, q)
+            val shootsFiltered = computeFilteredShoots(monthlyData.shoots, q)
+            val paymentsFiltered = computeFilteredPayments(monthlyData.payments, q)
 
             TrackerUiState(
                 isLoading = false,
@@ -369,13 +369,14 @@ class TrackerViewModel(
                 shoots = data.shoots,
                 payments = data.payments,
                 privacySettings = data.privacy,
-                dashboard = data.dashboard,
-                paymentBadges = data.paymentBadges,
+                dashboard = monthlyData.dashboard,
+                paymentBadges = monthlyData.paymentBadges,
                 searchQuery = query,
                 selectedStageFilter = stageFilter,
+                currentCalendarMonth = currentCalMonth,
                 selectedMonthFilter = monthFilter,
-                availableMonths = data.availableMonths,
-                availableYears = data.availableYears,
+                availableMonths = availableMonths,
+                availableYears = availableYears,
                 dateRangeStart = rangeStart,
                 dateRangeEnd = rangeEnd,
                 dateRangeSummary = rangeSummary,
@@ -392,8 +393,28 @@ class TrackerViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = TrackerUiState(isLoading = true)
+            initialValue = TrackerUiState(
+                isLoading = true,
+                currentCalendarMonth = _currentCalendarMonth.value,
+                selectedMonthFilter = _selectedMonthFilter.value
+            )
         )
+
+    /**
+     * Checks the current device calendar date and automatically switches the Monthly Dashboard
+     * whenever a new calendar month begins (without touching or modifying any historical data).
+     */
+    fun refreshCalendarMonthIfNeeded() {
+        val latestMonth = YearMonthFilter.currentMonth(todayIsoProvider())
+        val previousCalendarMonth = _currentCalendarMonth.value
+        if (latestMonth != previousCalendarMonth) {
+            _currentCalendarMonth.value = latestMonth
+            if (!userPinnedCustomMonth || _selectedMonthFilter.value == previousCalendarMonth) {
+                _selectedMonthFilter.value = latestMonth
+                userPinnedCustomMonth = false
+            }
+        }
+    }
 
     fun updateSearchQuery(query: String) {
         if (_searchQuery.value == query) return
@@ -408,22 +429,36 @@ class TrackerViewModel(
     }
 
     /**
-     * Filters and sorts the Projects list by selected Month & Year (or restores all when null).
-     * Strictly read-only — never modifies or deletes any saved project.
+     * Switches the Monthly Dashboard to a selected Month & Year (or All Months when null).
+     * Strictly read-only — never modifies or deletes any saved record.
      */
     fun selectMonthFilter(filter: YearMonthFilter?) {
-        if (_selectedMonthFilter.value == filter) return
-        _selectedMonthFilter.value = filter
-        if (filter != null && (_dateRangeStart.value.isNotBlank() || _dateRangeEnd.value.isNotBlank())) {
+        val target = filter
+        userPinnedCustomMonth = (target != _currentCalendarMonth.value)
+        if (_selectedMonthFilter.value != target) {
+            _selectedMonthFilter.value = target
+        }
+        if (target != null && (_dateRangeStart.value.isNotBlank() || _dateRangeEnd.value.isNotBlank())) {
             _dateRangeStart.value = ""
             _dateRangeEnd.value = ""
         }
         recordUserActivity()
     }
 
+    fun selectCurrentMonth() {
+        refreshCalendarMonthIfNeeded()
+        selectMonthFilter(_currentCalendarMonth.value)
+    }
+
+    fun stepDashboardMonth(deltaMonths: Int) {
+        if (deltaMonths == 0) return
+        val base = _selectedMonthFilter.value ?: _currentCalendarMonth.value
+        selectMonthFilter(base.plusMonths(deltaMonths))
+    }
+
     /**
-     * Updates the custom Start Date and End Date filter; results & summary update automatically.
-     * Strictly read-only — never modifies or deletes any saved record.
+     * Updates the custom Start Date and End Date filter; results & invoice summary update automatically.
+     * Strictly read-only — preserves the active monthly dashboard and never modifies saved records.
      */
     fun updateDateRange(startIso: String, endIso: String) {
         val cleanStart = startIso.trim()
@@ -431,9 +466,6 @@ class TrackerViewModel(
         if (_dateRangeStart.value == cleanStart && _dateRangeEnd.value == cleanEnd) return
         _dateRangeStart.value = cleanStart
         _dateRangeEnd.value = cleanEnd
-        if (cleanStart.isNotBlank() && cleanEnd.isNotBlank() && _selectedMonthFilter.value != null) {
-            _selectedMonthFilter.value = null
-        }
         recordUserActivity()
     }
 
@@ -441,6 +473,9 @@ class TrackerViewModel(
         if (_dateRangeStart.value.isEmpty() && _dateRangeEnd.value.isEmpty()) return
         _dateRangeStart.value = ""
         _dateRangeEnd.value = ""
+        if (_selectedMonthFilter.value == null && !userPinnedCustomMonth) {
+            _selectedMonthFilter.value = _currentCalendarMonth.value
+        }
         recordUserActivity()
     }
 
@@ -693,7 +728,9 @@ class TrackerViewModel(
                 // Clear stale UI filters, errors, and in-flight trackers; Firestore streams auto-refresh to empty/₹0
                 _searchQuery.value = ""
                 _selectedStageFilter.value = null
-                _selectedMonthFilter.value = null
+                _currentCalendarMonth.value = YearMonthFilter.currentMonth(todayIsoProvider())
+                _selectedMonthFilter.value = _currentCalendarMonth.value
+                userPinnedCustomMonth = false
                 _dateRangeStart.value = ""
                 _dateRangeEnd.value = ""
                 _streamError.value = null
