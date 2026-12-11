@@ -380,6 +380,7 @@
       '    <p class="brand-subtitle">' + (state.amountsUnlocked ? "Amounts visible &bull; Auto-lock on" : "Amounts hidden") + "</p>" +
       "  </div>" +
       '  <div class="header-actions">' +
+      '    <button type="button" class="icon-btn quick-header-btn" data-action="open-quick-update" aria-label="Quick Voice and Batch Update">&#127908;</button>' +
       '    <button type="button" class="icon-btn wa-header-btn" data-action="open-whatsapp-settings" aria-label="WhatsApp Business Automation">&#128172;</button>' +
       '    <button type="button" class="icon-btn' + (state.amountsUnlocked ? " unlocked" : "") + '" data-action="toggle-lock" aria-label="Toggle amounts visibility">' +
       (state.amountsUnlocked ? "&#128065;" : "&#128274;") +
@@ -393,6 +394,16 @@
 
       // A0. Monthly Dashboard Bar (automatically defaults to current calendar month)
       renderMonthlyDashboardBar() +
+
+      // A0b. Smart Quick Project Update CTA (1-tap Voice / Batch)
+      '<button type="button" class="quick-update-bar" data-action="open-quick-update" aria-label="Quick Project Update">' +
+      '  <span class="quick-update-icon">&#127908;</span>' +
+      '  <span class="quick-update-text">' +
+      '    <span class="quick-update-title">Quick Update (Voice / Batch)</span>' +
+      '    <span class="quick-update-sub">Hindi/Hinglish bolkar ya 1-tap batch status badlein</span>' +
+      "  </span>" +
+      '  <span class="quick-update-bolt">&#9889;</span>' +
+      "</button>" +
 
       // A1. Separate Total Editing Earnings Section
       '<section class="earnings-section" aria-label="Total Editing Earnings">' +
@@ -1304,6 +1315,12 @@
     }
     if (action === "wipe-all-data") {
       if (native()) native().openWipeAllData();
+      return;
+    }
+    if (action === "open-quick-update") {
+      accountMenuOpen = false;
+      renderAccountMenu();
+      if (native() && native().openQuickUpdate) native().openQuickUpdate();
       return;
     }
     if (action === "open-whatsapp-settings") {

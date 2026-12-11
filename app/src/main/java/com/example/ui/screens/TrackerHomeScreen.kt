@@ -37,6 +37,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.*
 import com.example.ui.components.*
+import com.example.ui.quickupdate.QuickUpdateDialog
 import com.example.ui.theme.TrackerColors
 import com.example.ui.whatsapp.WhatsAppAutomationOverlays
 import com.example.ui.whatsapp.WhatsAppSuggestionBanner
@@ -142,6 +143,7 @@ fun TrackerHomeScreen(
     var showAccountMenu by remember { mutableStateOf(false) }
     var showInvoiceDialog by remember { mutableStateOf(false) }
     var pendingOpenInvoiceAfterUnlock by remember { mutableStateOf(false) }
+    var showQuickUpdateDialog by remember { mutableStateOf(false) }
 
     var pendingDeleteProject by remember { mutableStateOf<TrackerProject?>(null) }
     var pendingDeleteShoot by remember { mutableStateOf<TrackerShoot?>(null) }
@@ -566,6 +568,74 @@ fun TrackerHomeScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // A0b. Smart Quick Project Update CTA (1-tap Voice / Batch right from dashboard)
+            item(key = "quick_update_cta", contentType = "quick_update_cta") {
+                Surface(
+                    onClick = {
+                        viewModel.recordUserActivity()
+                        showQuickUpdateDialog = true
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = c.orangeSoftBg,
+                    border = BorderStroke(1.dp, c.orangeBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("quick_update_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(c.orangePrimary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "Quick Voice Update",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Quick Update (Voice / Batch)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = c.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Hindi/Hinglish bolkar ya 1-tap batch status badlein",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = null,
+                            tint = c.orangePrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
@@ -1440,6 +1510,19 @@ fun TrackerHomeScreen(
         state = state,
         isSubmitting = isSubmitting
     )
+
+    if (showQuickUpdateDialog) {
+        QuickUpdateDialog(
+            projects = state.projects,
+            isSubmitting = isSubmitting,
+            onApplyUpdates = { entries, onDone ->
+                viewModel.applyQuickBatchUpdates(entries) {
+                    onDone()
+                }
+            },
+            onDismiss = { showQuickUpdateDialog = false }
+        )
+    }
 }
 
 @Composable

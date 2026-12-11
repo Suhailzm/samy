@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
+import com.example.quickupdate.QuickUpdateEntry
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -602,6 +603,74 @@ class TrackerViewModel(
         }
         runItemAction(itemKey = "project_${project.id}", successMsg = msg) {
             repository.saveProject(currentUserId, updated)
+        }
+    }
+
+    /**
+     * Applies one or multiple confirmed Quick Update entries (from Voice or Quick Batch mode)
+     * in a single session:
+     * - Chains sequential updates targeting the same project so multi-round changes are preserved.
+     * - Records actual dates/times and full history in existing Firestore paths.
+     * - Automatically recalculates Monthly Dashboard totals & earnings with zero duplicates.
+     */
+    fun applyQuickBatchUpdates(
+        entries: List<QuickUpdateEntry>,
+        onDone: (appliedCount: Int) -> Unit
+    ) {
+        val ready = entries.filter { it.isReadyToApply }
+        if (ready.isEmpty()) {
+            _snackbarMessage.value = "Confirm karne ke liye kam se kam ek valid update select karein."
+            return
+        }
+        if (_isSubmitting.value) return
+        recordUserActivity()
+
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            try {
+                val liveById = uiState.value.projects.associateBy { it.id }.toMutableMap()
+                val updatedOrder = LinkedHashMap<String, TrackerProject>()
+                var appliedTransitions = 0
+
+                for (entry in ready) {
+                    val current = liveById[entry.selectedProjectId] ?: continue
+                    val targetStage = entry.targetStage ?: continue
+                    val isDirect = entry.isDirectClose ||
+                        (targetStage == ProjectStage.PROJECT_CLOSE && current.stageEnum().canDirectClose())
+                    val nextProject = FormatUtils.applyWorkflowTransition(
+                        project = current,
+                        targetStage = targetStage,
+                        selectedDateIso = entry.dateIso.ifBlank { FormatUtils.todayIso() },
+                        selectedTime24 = entry.time24.ifBlank { FormatUtils.nowTime24() },
+                        isDirectClose = isDirect,
+                        allowAdditionalChangeRound = true
+                    ) ?: continue
+
+                    liveById[current.id] = nextProject
+                    updatedOrder[current.id] = nextProject
+                    appliedTransitions++
+                }
+
+                for (updated in updatedOrder.values) {
+                    repository.saveProject(currentUserId, updated)
+                }
+
+                _snackbarMessage.value = when (appliedTransitions) {
+                    0 -> "Koi naya status change apply nahi hua."
+                    1 -> "1 project update save ho gaya"
+                    else -> "$appliedTransitions quick updates save ho gaye"
+                }
+                onDone(appliedTransitions)
+            } catch (e: Exception) {
+                val fsEx = (e as? FirebaseFirestoreException) ?: (e.cause as? FirebaseFirestoreException)
+                _snackbarMessage.value = if (fsEx != null) {
+                    friendlyFirestoreMessage(fsEx, "Quick update save nahi ho saka.")
+                } else {
+                    e.localizedMessage ?: "Quick update save nahi ho saka."
+                }
+            } finally {
+                _isSubmitting.value = false
+            }
         }
     }
 

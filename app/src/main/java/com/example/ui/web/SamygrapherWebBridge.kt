@@ -24,6 +24,7 @@ class SamygrapherWebBridge(
     private val onOpenLockSettingsDialog: () -> Unit,
     private val onOpenWipeAllDataDialog: () -> Unit,
     private val onOpenInvoiceDialog: () -> Unit = {},
+    private val onOpenQuickUpdate: () -> Unit = {},
     private val onOpenWhatsAppSettings: () -> Unit = {},
     private val onOpenProjectWhatsApp: (String) -> Unit = {},
     private val onSendProjectToClientWhatsApp: (String) -> Unit = {},
@@ -120,6 +121,14 @@ class SamygrapherWebBridge(
         onMain {
             viewModel.recordUserActivity()
             onOpenInvoiceDialog()
+        }
+    }
+
+    @JavascriptInterface
+    fun openQuickUpdate() {
+        onMain {
+            viewModel.recordUserActivity()
+            onOpenQuickUpdate()
         }
     }
 

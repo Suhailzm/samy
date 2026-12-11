@@ -424,10 +424,29 @@ object FormatUtils {
     }
 
     /**
+     * Returns (requestedChangeRounds, completedChangeRounds) recorded in a project's history,
+     * excluding Undo entries so unlimited change rounds remain accurately tracked.
+     */
+    fun countChangeRounds(project: TrackerProject): Pair<Int, Int> {
+        var requested = 0
+        var completed = 0
+        for (entry in project.history) {
+            if (entry.action.startsWith("Pichhla step", ignoreCase = true)) continue
+            if (entry.toStage.equals(ProjectStage.CLIENT_NE_CHANGES_DIYE.name, ignoreCase = true)) {
+                requested++
+            } else if (entry.toStage.equals(ProjectStage.CHANGES_HO_GAYE.name, ignoreCase = true)) {
+                completed++
+            }
+        }
+        return requested to completed
+    }
+
+    /**
      * Applies a confirmed workflow transition using the EXACT user-selected date and time.
      * - Never overwrites any previous workflow step's saved timestamp.
      * - Never substitutes the current click time when another date/time was selected.
-     * - Returns null if the project is already in targetStage (prevents duplicate status updates).
+     * - Supports unlimited numbered change rounds when [allowAdditionalChangeRound] is true
+     *   (or when looping CHANGES_HO_GAYE -> CLIENT_NE_CHANGES_DIYE -> CHANGES_HO_GAYE).
      */
     fun applyWorkflowTransition(
         project: TrackerProject,
@@ -438,9 +457,11 @@ object FormatUtils {
         allowAdditionalChangeRound: Boolean = false
     ): TrackerProject? {
         val current = project.stageEnum()
-        val isExtraChangeRound = allowAdditionalChangeRound &&
-            current == ProjectStage.CLIENT_NE_CHANGES_DIYE &&
-            targetStage == ProjectStage.CLIENT_NE_CHANGES_DIYE
+        val isExtraChangeRound = allowAdditionalChangeRound && (
+            (current == ProjectStage.CLIENT_NE_CHANGES_DIYE && targetStage == ProjectStage.CLIENT_NE_CHANGES_DIYE) ||
+                (current == ProjectStage.CHANGES_HO_GAYE && targetStage == ProjectStage.CHANGES_HO_GAYE) ||
+                (current == ProjectStage.CLIENT_KO_BHEJA && targetStage == ProjectStage.CLIENT_KO_BHEJA)
+            )
         if (current == targetStage && !isExtraChangeRound) return null
 
         val cleanDate = selectedDateIso.trim().takeIf { isValidIsoDate(it) } ?: todayIso()
@@ -453,19 +474,10 @@ object FormatUtils {
         val eventAt = combineDateAndTimeIso(cleanDate, cleanTime)
         val displayTimestamp = formatDateTimeDisplay(eventAt)
 
+        val (prevReqRounds, prevDoneRounds) = countChangeRounds(project)
         val changeRoundNumber = when (targetStage) {
-            ProjectStage.CLIENT_NE_CHANGES_DIYE -> {
-                project.history.count {
-                    it.toStage.equals(ProjectStage.CLIENT_NE_CHANGES_DIYE.name, ignoreCase = true) &&
-                        !it.action.startsWith("Pichhla step", ignoreCase = true)
-                } + 1
-            }
-            ProjectStage.CHANGES_HO_GAYE -> {
-                project.history.count {
-                    it.toStage.equals(ProjectStage.CHANGES_HO_GAYE.name, ignoreCase = true) &&
-                        !it.action.startsWith("Pichhla step", ignoreCase = true)
-                } + 1
-            }
+            ProjectStage.CLIENT_NE_CHANGES_DIYE -> prevReqRounds + 1
+            ProjectStage.CHANGES_HO_GAYE -> prevDoneRounds + 1
             else -> 0
         }
 
@@ -475,12 +487,19 @@ object FormatUtils {
                 "${targetStage.label} (Round $changeRoundNumber)"
             targetStage == ProjectStage.CHANGES_HO_GAYE && changeRoundNumber > 1 ->
                 "${targetStage.label} (Round $changeRoundNumber)"
+            isExtraChangeRound && targetStage == ProjectStage.CLIENT_KO_BHEJA ->
+                "${targetStage.label} (Updated Cut)"
             else -> targetStage.label
         }
         val noteText = when {
             isDirectClose -> "${current.label} → Project close"
             targetStage == ProjectStage.EDITED -> "Editing complete"
-            isExtraChangeRound -> "Additional change round #$changeRoundNumber"
+            isExtraChangeRound && targetStage == ProjectStage.CLIENT_NE_CHANGES_DIYE ->
+                "Change Round #$changeRoundNumber"
+            isExtraChangeRound && targetStage == ProjectStage.CHANGES_HO_GAYE ->
+                "Change Round #$changeRoundNumber completed"
+            isExtraChangeRound && targetStage == ProjectStage.CLIENT_KO_BHEJA ->
+                "Updated version sent to client"
             changeRoundNumber > 1 -> "Round #$changeRoundNumber • ${current.label} → ${targetStage.label}"
             else -> "${current.label} → ${targetStage.label}"
         }

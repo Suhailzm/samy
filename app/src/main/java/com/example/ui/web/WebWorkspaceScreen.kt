@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import com.example.ui.quickupdate.QuickUpdateDialog
 import com.example.ui.screens.InvoiceDialog
 import com.example.ui.screens.LockSettingsDialog
 import com.example.ui.screens.TrackerHomeScreen
@@ -139,6 +140,7 @@ fun WebWorkspaceScreen(
     var wipeErrorText by remember { mutableStateOf<String?>(null) }
     var showInvoiceDialog by remember { mutableStateOf(false) }
     var pendingOpenInvoiceAfterUnlock by remember { mutableStateOf(false) }
+    var showQuickUpdateDialog by remember { mutableStateOf(false) }
 
     val (whatsAppController, whatsAppSuggestions) = rememberWhatsAppAutomationController(
         userId = currentUser.uid,
@@ -263,6 +265,7 @@ fun WebWorkspaceScreen(
                     showInvoiceDialog = true
                 }
             },
+            onOpenQuickUpdate = { showQuickUpdateDialog = true },
             onOpenWhatsAppSettings = { whatsAppController.openSettings() },
             onOpenProjectWhatsApp = { projectId -> whatsAppController.openProjectActionsById(projectId) },
             onSendProjectToClientWhatsApp = { projectId ->
@@ -313,7 +316,7 @@ fun WebWorkspaceScreen(
     }
 
     // Close open WebView modals/menus on Android Back press; let system Back work normally when none are open
-    BackHandler(enabled = hasOpenWebModal && !showUnlockDialog && !showLockSettingsDialog && !showWipeAllDataDialog && !showInvoiceDialog) {
+    BackHandler(enabled = hasOpenWebModal && !showUnlockDialog && !showLockSettingsDialog && !showWipeAllDataDialog && !showInvoiceDialog && !showQuickUpdateDialog) {
         val wv = webViewRef.value
         if (wv != null && isWebReady) {
             wv.evaluateJavascript("window.__SAMYGRAPHER__ && window.__SAMYGRAPHER__.handleBack();", null)
@@ -593,6 +596,19 @@ fun WebWorkspaceScreen(
             endDateIso = state.dateRangeEnd,
             onShowMessage = { msg -> viewModel.showMessage(msg) },
             onDismiss = { showInvoiceDialog = false }
+        )
+    }
+
+    if (showQuickUpdateDialog) {
+        QuickUpdateDialog(
+            projects = state.projects,
+            isSubmitting = isSubmitting,
+            onApplyUpdates = { entries, onDone ->
+                viewModel.applyQuickBatchUpdates(entries) {
+                    onDone()
+                }
+            },
+            onDismiss = { showQuickUpdateDialog = false }
         )
     }
 }

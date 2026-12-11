@@ -1126,4 +1126,76 @@ html, body {
   margin-left: 4px;
 }
 
+/* Smart Quick Project Update CTA */
+.quick-header-btn {
+  background: var(--orange-soft);
+  border-color: var(--orange-border);
+  color: var(--orange-primary);
+}
+
+.quick-update-bar {
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--orange-border);
+  background: var(--orange-soft);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.quick-update-bar:active {
+  opacity: 0.9;
+}
+
+.quick-update-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--orange-primary);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+.quick-update-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quick-update-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-update-sub {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-update-bolt {
+  font-size: 18px;
+  color: var(--orange-primary);
+  flex-shrink: 0;
+}
+
+
 
