@@ -37,7 +37,7 @@ import com.example.ui.components.ApkUpdateDialog
 import com.example.ui.components.ApkUpdateDialogState
 import com.example.ui.components.TrackerCard
 import com.example.ui.screens.AuthScreen
-import com.example.ui.web.WebWorkspaceScreen
+import com.example.ui.screens.SamygrapherWorkspaceScreen
 import com.example.ui.theme.SamygrapherTheme
 import com.example.ui.theme.TrackerColors
 import com.example.viewmodel.TrackerViewModel
@@ -358,7 +358,7 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
                 }
 
                 else -> {
-                    WebWorkspaceScreen(
+                    SamygrapherWorkspaceScreen(
                         currentUser = currentUser,
                         state = uiState,
                         isSubmitting = isSubmitting,

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.accounts.EditingPaymentPurpose
+import com.example.accounts.PaymentMetadataHelper
+import com.example.accounts.PaymentMethod
 import com.example.data.*
 import com.example.ui.components.StudioDatePickerField
 import com.example.ui.components.StudioTimePickerField
@@ -830,10 +834,26 @@ fun PaymentFormDialog(
     initial: TrackerPayment?,
     isSubmitting: Boolean,
     onDismiss: () -> Unit,
-    onSave: (TrackerPayment) -> Unit
+    onSave: (TrackerPayment) -> Unit,
+    defaultCategory: PaymentCategory = PaymentCategory.EDITING
 ) {
     val c = TrackerColors
-    var category by remember { mutableStateOf(initial?.categoryEnum() ?: PaymentCategory.EDITING) }
+    val initialMeta = remember(initial?.id, initial?.note) {
+        PaymentMetadataHelper.parseNote(initial?.note.orEmpty())
+    }
+    var category by remember { mutableStateOf(initial?.categoryEnum() ?: defaultCategory) }
+    var method by remember {
+        mutableStateOf(
+            if (initial == null) PaymentMethod.UPI else initialMeta.method
+        )
+    }
+    var purpose by remember {
+        mutableStateOf(
+            if (initial == null) EditingPaymentPurpose.ADVANCE
+            else if (initialMeta.purpose == EditingPaymentPurpose.GENERAL) EditingPaymentPurpose.ADVANCE
+            else initialMeta.purpose
+        )
+    }
     var amountText by remember {
         mutableStateOf(
             if (initial != null && initial.amount > 0.0) {
@@ -844,7 +864,7 @@ fun PaymentFormDialog(
         )
     }
     var date by remember { mutableStateOf(initial?.date?.ifBlank { FormatUtils.todayIso() } ?: FormatUtils.todayIso()) }
-    var note by remember { mutableStateOf(initial?.note ?: "") }
+    var note by remember { mutableStateOf(initialMeta.cleanNote) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     Dialog(
@@ -854,7 +874,8 @@ fun PaymentFormDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .widthIn(max = 460.dp),
+                .widthIn(max = 480.dp)
+                .heightIn(max = 680.dp),
             shape = RoundedCornerShape(18.dp),
             color = c.cardSurface,
             border = BorderStroke(1.dp, c.cardBorder)
@@ -867,7 +888,12 @@ fun PaymentFormDialog(
                 )
                 Spacer(Modifier.height(12.dp))
 
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     // Separate Editing vs Shoot payment attribution
                     Text(
                         text = "Kis kaam ka paisa mila?",
@@ -924,16 +950,100 @@ fun PaymentFormDialog(
                     )
 
                     StudioDatePickerField(
-                        label = "Date",
+                        label = "Payment Date",
                         value = date,
                         onValueChange = { date = it }
                     )
 
+                    // Payment Method selector
+                    Text(
+                        text = "Payment Method",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = c.inkSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PaymentMethod.selectableEntries.forEach { opt ->
+                            val selected = method == opt
+                            FilterChip(
+                                selected = selected,
+                                onClick = { method = opt },
+                                label = {
+                                    Text(
+                                        text = opt.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = c.paidGreenSoftBg,
+                                    selectedLabelColor = c.paidGreen,
+                                    containerColor = c.surfaceSoft,
+                                    labelColor = c.inkSecondary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = c.cardBorder,
+                                    selectedBorderColor = c.paidGreen
+                                ),
+                                modifier = Modifier.testTag("payment_method_${opt.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    // Editing Payment Purpose selector (shown for Editing payments)
+                    if (category == PaymentCategory.EDITING) {
+                        Text(
+                            text = "Editing Payment Purpose",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = c.inkSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            EditingPaymentPurpose.selectableEntries.forEach { opt ->
+                                val selected = purpose == opt
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { purpose = opt },
+                                    label = {
+                                        Text(
+                                            text = opt.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = c.orangeSoftBg,
+                                        selectedLabelColor = c.orangePrimary,
+                                        containerColor = c.surfaceSoft,
+                                        labelColor = c.inkSecondary
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = c.cardBorder,
+                                        selectedBorderColor = c.orangePrimary
+                                    ),
+                                    modifier = Modifier.testTag("payment_purpose_${opt.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = note,
                         onValueChange = { note = it },
-                        label = { Text("Note") },
-                        placeholder = { Text("UPI, Cash, Client ka naam...", color = c.inkMuted) },
+                        label = { Text("Note (Optional)") },
+                        placeholder = { Text("Reference ID, client detail, remarks...", color = c.inkMuted) },
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier
@@ -968,10 +1078,16 @@ fun PaymentFormDialog(
                             if (amt == null || amt <= 0.0) {
                                 errorText = "Amount 0 se zyada hona chahiye."
                             } else {
+                                val encodedNote = PaymentMetadataHelper.composeNote(
+                                    method = method,
+                                    purpose = purpose,
+                                    userNote = note,
+                                    category = category
+                                )
                                 val result = (initial ?: TrackerPayment()).copy(
                                     amount = FormatUtils.roundMoney(amt),
                                     date = date.trim().ifBlank { FormatUtils.todayIso() },
-                                    note = note.trim(),
+                                    note = encodedNote,
                                     category = category.name
                                 )
                                 onSave(result)
