@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import com.example.data.TrackerProject
 import com.example.data.YearMonthFilter
 import com.example.ui.quickupdate.QuickUpdateDialog
 import com.example.ui.screens.InvoiceDialog
@@ -35,6 +36,7 @@ import com.example.ui.screens.TrackerHomeScreen
 import com.example.ui.screens.UnlockAmountsDialog
 import com.example.ui.screens.WipeAllDataDialog
 import com.example.ui.theme.TrackerColors
+import com.example.ui.whatsapp.WhatsAppDeliveryDialog
 import com.example.viewmodel.TrackerUiState
 import com.example.viewmodel.TrackerViewModel
 import com.example.webupdate.BundleSource
@@ -138,6 +140,7 @@ fun WebWorkspaceScreen(
     var wipeErrorText by remember { mutableStateOf<String?>(null) }
     var showInvoiceDialog by remember { mutableStateOf(false) }
     var invoiceMonthFilter by remember { mutableStateOf<YearMonthFilter?>(null) }
+    var whatsappDeliveryProject by remember { mutableStateOf<TrackerProject?>(null) }
     var pendingOpenInvoiceAfterUnlock by remember { mutableStateOf(false) }
     var pendingOpenMonthlyInvoiceAfterUnlock by remember { mutableStateOf(false) }
     var showQuickUpdateDialog by remember { mutableStateOf(false) }
@@ -278,6 +281,14 @@ fun WebWorkspaceScreen(
                 }
             },
             onOpenQuickUpdate = { showQuickUpdateDialog = true },
+            onOpenWhatsAppDelivery = { projectId ->
+                val target = viewModel.uiState.value.projects.firstOrNull { it.id == projectId }
+                if (target != null) {
+                    whatsappDeliveryProject = target
+                } else {
+                    viewModel.showMessage("Selected project nahi mila.")
+                }
+            },
             onCopyToClipboard = { json -> clipboardManager.setText(AnnotatedString(json)) },
             onSignOutClick = onSignOutClick,
             onActionCompleted = notifyWebAction,
@@ -318,7 +329,7 @@ fun WebWorkspaceScreen(
     }
 
     // Close open WebView modals/menus on Android Back press; let system Back work normally when none are open
-    BackHandler(enabled = hasOpenWebModal && !showUnlockDialog && !showLockSettingsDialog && !showWipeAllDataDialog && !showInvoiceDialog && !showQuickUpdateDialog) {
+    BackHandler(enabled = hasOpenWebModal && !showUnlockDialog && !showLockSettingsDialog && !showWipeAllDataDialog && !showInvoiceDialog && !showQuickUpdateDialog && whatsappDeliveryProject == null) {
         val wv = webViewRef.value
         if (wv != null && isWebReady) {
             wv.evaluateJavascript("window.__SAMYGRAPHER__ && window.__SAMYGRAPHER__.handleBack();", null)
@@ -614,6 +625,14 @@ fun WebWorkspaceScreen(
                 }
             },
             onDismiss = { showQuickUpdateDialog = false }
+        )
+    }
+
+    whatsappDeliveryProject?.let { targetProject ->
+        WhatsAppDeliveryDialog(
+            project = targetProject,
+            onShowMessage = { msg -> viewModel.showMessage(msg) },
+            onDismiss = { whatsappDeliveryProject = null }
         )
     }
 }

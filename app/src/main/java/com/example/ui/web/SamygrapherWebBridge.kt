@@ -26,6 +26,7 @@ class SamygrapherWebBridge(
     private val onOpenInvoiceDialog: () -> Unit = {},
     private val onOpenMonthlyInvoiceDialog: () -> Unit = {},
     private val onOpenQuickUpdate: () -> Unit = {},
+    private val onOpenWhatsAppDelivery: (String) -> Unit = {},
     private val onCopyToClipboard: (String) -> Unit,
     private val onSignOutClick: () -> Unit,
     private val onActionCompleted: (String) -> Unit,
@@ -134,6 +135,16 @@ class SamygrapherWebBridge(
         onMain {
             viewModel.recordUserActivity()
             onOpenQuickUpdate()
+        }
+    }
+
+    @JavascriptInterface
+    fun openWhatsAppDelivery(projectId: String?) {
+        val cleanId = projectId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return
+        onMain {
+            viewModel.recordUserActivity()
+            onOpenWhatsAppDelivery(cleanId)
         }
     }
 

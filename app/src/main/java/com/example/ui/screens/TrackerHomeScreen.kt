@@ -38,6 +38,7 @@ import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.quickupdate.QuickUpdateDialog
 import com.example.ui.theme.TrackerColors
+import com.example.ui.whatsapp.WhatsAppDeliveryDialog
 import com.example.viewmodel.TrackerUiState
 import com.example.viewmodel.TrackerViewModel
 import com.google.firebase.auth.FirebaseUser
@@ -142,6 +143,7 @@ fun TrackerHomeScreen(
     var pendingOpenInvoiceAfterUnlock by remember { mutableStateOf(false) }
     var pendingOpenMonthlyInvoiceAfterUnlock by remember { mutableStateOf(false) }
     var showQuickUpdateDialog by remember { mutableStateOf(false) }
+    var whatsappDeliveryProject by remember { mutableStateOf<TrackerProject?>(null) }
 
     var pendingDeleteProject by remember { mutableStateOf<TrackerProject?>(null) }
     var pendingDeleteShoot by remember { mutableStateOf<TrackerShoot?>(null) }
@@ -1016,6 +1018,10 @@ fun TrackerHomeScreen(
                                 }
                             },
                             onPreviousStage = { viewModel.revertProjectStage(project) },
+                            onWhatsAppClick = {
+                                viewModel.recordUserActivity()
+                                whatsappDeliveryProject = project
+                            },
                             onEdit = {
                                 viewModel.recordUserActivity()
                                 editingProject = project
@@ -1109,6 +1115,10 @@ fun TrackerHomeScreen(
                                 }
                             },
                             onPreviousStage = { viewModel.revertProjectStage(project) },
+                            onWhatsAppClick = {
+                                viewModel.recordUserActivity()
+                                whatsappDeliveryProject = project
+                            },
                             onEdit = {
                                 viewModel.recordUserActivity()
                                 editingProject = project
@@ -1613,6 +1623,14 @@ fun TrackerHomeScreen(
             onDismiss = { showQuickUpdateDialog = false }
         )
     }
+
+    whatsappDeliveryProject?.let { targetProject ->
+        WhatsAppDeliveryDialog(
+            project = targetProject,
+            onShowMessage = { msg -> viewModel.showMessage(msg) },
+            onDismiss = { whatsappDeliveryProject = null }
+        )
+    }
 }
 
 @Composable
@@ -1800,6 +1818,7 @@ private fun ProjectTrackerCard(
     onNextStage: () -> Unit,
     onDirectClose: () -> Unit,
     onPreviousStage: () -> Unit,
+    onWhatsAppClick: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -2040,6 +2059,35 @@ private fun ProjectTrackerCard(
             }
             Spacer(Modifier.height(8.dp))
         }
+
+        // Row 5b: Project-wise WhatsApp Client Delivery (Google Drive link + message templates)
+        OutlinedButton(
+            onClick = onWhatsAppClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 42.dp)
+                .testTag("project_whatsapp_${project.id}"),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, c.paidGreenBorder),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = c.paidGreenSoftBg,
+                contentColor = c.paidGreen
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = "Send project via WhatsApp",
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "WhatsApp Client Delivery",
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.height(8.dp))
 
         // Row 6: Pichhla step (when available) + Outlined Edit + Outlined Delete
         Row(

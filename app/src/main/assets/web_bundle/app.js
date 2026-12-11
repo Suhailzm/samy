@@ -176,6 +176,7 @@
       (actionsHtml ? '<div class="card-actions">' + actionsHtml + "</div>" : "") +
       '<hr class="dashed-divider" />' +
       '<div class="card-actions" style="margin-top:0">' +
+      '  <button type="button" class="btn whatsapp-btn" data-action="whatsapp-project" data-id="' + escapeHtml(p.id) + '">&#128172; WhatsApp</button>' +
       '  <button type="button" class="btn" data-action="toggle-history" data-id="' + escapeHtml(p.id) + '">' +
       (histOpen ? "History chhupao" : "History (" + (p.history ? p.history.length : 0) + ")") +
       "  </button>" +
@@ -1202,6 +1203,13 @@
     }
     if (action === "workflow-undo") {
       if (native()) native().revertProjectStage(target.getAttribute("data-id") || "");
+      return;
+    }
+    if (action === "whatsapp-project") {
+      var wpId = target.getAttribute("data-id") || "";
+      if (wpId && native() && typeof native().openWhatsAppDelivery === "function") {
+        native().openWhatsAppDelivery(wpId);
+      }
       return;
     }
     if (action === "toggle-history") {

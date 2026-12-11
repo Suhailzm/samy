@@ -682,6 +682,12 @@ html, body {
   color: var(--orange-primary);
 }
 
+.btn.whatsapp-btn {
+  background: var(--paid-soft);
+  border-color: var(--paid-border);
+  color: var(--paid-green);
+}
+
 .btn.danger-outline {
   background: var(--danger-soft);
   border-color: var(--danger-border);
