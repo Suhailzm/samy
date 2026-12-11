@@ -131,18 +131,6 @@
         escapeHtml(p.nextActionLabel) +
         "</button>";
     }
-    if (p.status === "EDITED") {
-      actionsHtml +=
-        '<button type="button" class="btn wa-green" data-action="wa-send-client" data-id="' + escapeHtml(p.id) + '">' +
-        "Send via WA" +
-        "</button>";
-    }
-    if (p.status === "CLIENT_NE_CHANGES_DIYE") {
-      actionsHtml +=
-        '<button type="button" class="btn soft-orange" data-action="wa-quick-changes-done" data-id="' + escapeHtml(p.id) + '">' +
-        "Changes Ho Gaye (Now)" +
-        "</button>";
-    }
     if (p.canDirectClose) {
       actionsHtml +=
         '<button type="button" class="btn soft-orange" data-action="workflow-direct-close" data-id="' + escapeHtml(p.id) + '">' +
@@ -188,7 +176,6 @@
       (actionsHtml ? '<div class="card-actions">' + actionsHtml + "</div>" : "") +
       '<hr class="dashed-divider" />' +
       '<div class="card-actions" style="margin-top:0">' +
-      '  <button type="button" class="btn wa-outline" data-action="open-project-whatsapp" data-id="' + escapeHtml(p.id) + '">WhatsApp</button>' +
       '  <button type="button" class="btn" data-action="toggle-history" data-id="' + escapeHtml(p.id) + '">' +
       (histOpen ? "History chhupao" : "History (" + (p.history ? p.history.length : 0) + ")") +
       "  </button>" +
@@ -260,7 +247,6 @@
       '    <div class="account-name">' + escapeHtml(u.displayName || "Studio Owner") + "</div>" +
       '    <div class="account-email">' + escapeHtml(u.email || "") + "</div>" +
       "  </div>" +
-      '  <button type="button" class="account-menu-item" data-action="open-whatsapp-settings">&#128172; WhatsApp Business</button>' +
       '  <button type="button" class="account-menu-item" data-action="open-lock-settings">&#128274; Lock Settings</button>' +
       '  <button type="button" class="account-menu-item danger" data-action="sign-out">&#8618; Sign Out</button>' +
       "</div>";
@@ -381,7 +367,6 @@
       "  </div>" +
       '  <div class="header-actions">' +
       '    <button type="button" class="icon-btn quick-header-btn" data-action="open-quick-update" aria-label="Quick Voice and Batch Update">&#127908;</button>' +
-      '    <button type="button" class="icon-btn wa-header-btn" data-action="open-whatsapp-settings" aria-label="WhatsApp Business Automation">&#128172;</button>' +
       '    <button type="button" class="icon-btn' + (state.amountsUnlocked ? " unlocked" : "") + '" data-action="toggle-lock" aria-label="Toggle amounts visibility">' +
       (state.amountsUnlocked ? "&#128065;" : "&#128274;") +
       "    </button>" +
@@ -649,7 +634,7 @@
           '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Extra Advance Received</span><span class="range-metric-val ' + (summary.hasExtraAdvance ? "c-teal" : "c-ink") + '">' + escapeHtml(summary.advanceAmount) + "</span></button>" +
           '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Remaining Payment Due</span><span class="range-metric-val ' + (summary.hasRemainingBalance ? "c-orange" : "c-green") + '">' + escapeHtml(summary.remainingBalance) + "</span></button>" +
           "  </div>" +
-          '  <button type="button" class="btn primary full invoice-cta-btn" data-action="open-invoice-dialog">&#128196; Generate Invoice</button>' +
+          '  <button type="button" class="btn primary full invoice-cta-btn" data-action="open-invoice-dialog">&#128196; Custom Range Invoice &amp; Work Report</button>' +
           "</div>";
       }
     }
@@ -665,6 +650,9 @@
       '    <div class="field"><label for="month-filter-select">Month</label><select id="month-filter-select">' + monthOptionsHtml + "</select></div>" +
       '    <div class="field"><label for="year-filter-select">Year</label><select id="year-filter-select">' + yearOptionsHtml + "</select></div>" +
       "  </div>" +
+      (selMonth
+        ? '<button type="button" class="btn primary full invoice-cta-btn" style="margin-top:10px" data-action="open-monthly-invoice-dialog">&#128196; Monthly Invoice &amp; Work Report (' + escapeHtml(selMonth.label) + ")</button>"
+        : "") +
       '  <hr class="solid-divider" style="margin:12px 0" />' +
       '  <div class="filter-panel-head">' +
       '    <span class="filter-panel-title">&#128198; Custom Date Range &amp; Invoice</span>' +
@@ -1323,25 +1311,8 @@
       if (native() && native().openQuickUpdate) native().openQuickUpdate();
       return;
     }
-    if (action === "open-whatsapp-settings") {
-      accountMenuOpen = false;
-      renderAccountMenu();
-      if (native() && native().openWhatsAppSettings) native().openWhatsAppSettings();
-      return;
-    }
-    if (action === "open-project-whatsapp") {
-      var waPid = target.getAttribute("data-id") || "";
-      if (waPid && native() && native().openProjectWhatsApp) native().openProjectWhatsApp(waPid);
-      return;
-    }
-    if (action === "wa-send-client") {
-      var sendPid = target.getAttribute("data-id") || "";
-      if (sendPid && native() && native().sendProjectToClientWhatsApp) native().sendProjectToClientWhatsApp(sendPid);
-      return;
-    }
-    if (action === "wa-quick-changes-done") {
-      var donePid = target.getAttribute("data-id") || "";
-      if (donePid && native() && native().quickMarkChangesDone) native().quickMarkChangesDone(donePid);
+    if (action === "open-monthly-invoice-dialog") {
+      if (native() && native().openMonthlyInvoiceDialog) native().openMonthlyInvoiceDialog();
       return;
     }
   });

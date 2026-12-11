@@ -694,29 +694,6 @@ html, body {
   color: #FFFFFF;
 }
 
-.btn.wa-green {
-  background: #16A34A;
-  border-color: #16A34A;
-  color: #FFFFFF;
-}
-
-.btn.wa-outline {
-  background: rgba(22, 163, 74, 0.12);
-  border-color: rgba(22, 163, 74, 0.42);
-  color: #15803D;
-}
-
-[data-theme="dark"] .btn.wa-outline {
-  background: rgba(34, 197, 94, 0.16);
-  border-color: rgba(34, 197, 94, 0.45);
-  color: #4ADE80;
-}
-
-.icon-btn.wa-header-btn {
-  border-color: rgba(22, 163, 74, 0.42);
-  background: rgba(22, 163, 74, 0.12);
-}
-
 .btn.full {
   width: 100%;
   min-height: 48px;

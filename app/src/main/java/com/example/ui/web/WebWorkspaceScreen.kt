@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import com.example.data.YearMonthFilter
 import com.example.ui.quickupdate.QuickUpdateDialog
 import com.example.ui.screens.InvoiceDialog
 import com.example.ui.screens.LockSettingsDialog
@@ -34,9 +35,6 @@ import com.example.ui.screens.TrackerHomeScreen
 import com.example.ui.screens.UnlockAmountsDialog
 import com.example.ui.screens.WipeAllDataDialog
 import com.example.ui.theme.TrackerColors
-import com.example.ui.whatsapp.WhatsAppAutomationOverlays
-import com.example.ui.whatsapp.WhatsAppSuggestionBanner
-import com.example.ui.whatsapp.rememberWhatsAppAutomationController
 import com.example.viewmodel.TrackerUiState
 import com.example.viewmodel.TrackerViewModel
 import com.example.webupdate.BundleSource
@@ -139,13 +137,10 @@ fun WebWorkspaceScreen(
     var showWipeAllDataDialog by remember { mutableStateOf(false) }
     var wipeErrorText by remember { mutableStateOf<String?>(null) }
     var showInvoiceDialog by remember { mutableStateOf(false) }
+    var invoiceMonthFilter by remember { mutableStateOf<YearMonthFilter?>(null) }
     var pendingOpenInvoiceAfterUnlock by remember { mutableStateOf(false) }
+    var pendingOpenMonthlyInvoiceAfterUnlock by remember { mutableStateOf(false) }
     var showQuickUpdateDialog by remember { mutableStateOf(false) }
-
-    val (whatsAppController, whatsAppSuggestions) = rememberWhatsAppAutomationController(
-        userId = currentUser.uid,
-        viewModel = viewModel
-    )
 
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
@@ -258,24 +253,31 @@ fun WebWorkspaceScreen(
                 if (!liveState.isDateRangeActive) {
                     viewModel.showMessage("Invoice banane ke liye pehle valid Start Date aur End Date select karein.")
                 } else if (!liveState.amountsUnlocked) {
+                    invoiceMonthFilter = null
                     pendingOpenInvoiceAfterUnlock = true
+                    pendingOpenMonthlyInvoiceAfterUnlock = false
                     viewModel.showMessage("Invoice dekhne ke liye pehle amounts unlock karein.")
                     showUnlockDialog = true
                 } else {
+                    invoiceMonthFilter = null
+                    showInvoiceDialog = true
+                }
+            },
+            onOpenMonthlyInvoiceDialog = {
+                val liveState = viewModel.uiState.value
+                val targetMonth = liveState.selectedMonthFilter ?: liveState.currentCalendarMonth
+                if (!liveState.amountsUnlocked) {
+                    invoiceMonthFilter = targetMonth
+                    pendingOpenMonthlyInvoiceAfterUnlock = true
+                    pendingOpenInvoiceAfterUnlock = false
+                    viewModel.showMessage("Monthly invoice dekhne ke liye pehle amounts unlock karein.")
+                    showUnlockDialog = true
+                } else {
+                    invoiceMonthFilter = targetMonth
                     showInvoiceDialog = true
                 }
             },
             onOpenQuickUpdate = { showQuickUpdateDialog = true },
-            onOpenWhatsAppSettings = { whatsAppController.openSettings() },
-            onOpenProjectWhatsApp = { projectId -> whatsAppController.openProjectActionsById(projectId) },
-            onSendProjectToClientWhatsApp = { projectId ->
-                val proj = viewModel.uiState.value.projects.firstOrNull { it.id == projectId }
-                if (proj != null) whatsAppController.sendProjectToClientViaWhatsApp(proj)
-            },
-            onQuickChangesDone = { projectId ->
-                val proj = viewModel.uiState.value.projects.firstOrNull { it.id == projectId }
-                if (proj != null) whatsAppController.quickMarkChangesDone(proj)
-            },
             onCopyToClipboard = { json -> clipboardManager.setText(AnnotatedString(json)) },
             onSignOutClick = onSignOutClick,
             onActionCompleted = notifyWebAction,
@@ -349,17 +351,6 @@ fun WebWorkspaceScreen(
             .imePadding()
             .testTag("samygrapher_web_workspace")
     ) {
-        if (whatsAppSuggestions.isNotEmpty()) {
-            WhatsAppSuggestionBanner(
-                suggestions = whatsAppSuggestions,
-                onReviewSuggestion = { suggestion ->
-                    whatsAppController.activeSuggestionForReview = suggestion
-                },
-                onDismissSuggestion = { suggestion ->
-                    whatsAppController.dismissSuggestion(suggestion)
-                }
-            )
-        }
         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
             key(bundleState.webViewInstanceKey) {
                 AndroidView(
@@ -492,14 +483,6 @@ fun WebWorkspaceScreen(
         }
     }
 
-    // Native Compose WhatsApp Business Smart Automation Dialogs
-    WhatsAppAutomationOverlays(
-        controller = whatsAppController,
-        suggestions = whatsAppSuggestions,
-        state = state,
-        isSubmitting = isSubmitting
-    )
-
     // Native Security Dialogs (Fingerprint / SHA-256 PIN / Two-Step Wipe All Data)
     if (showUnlockDialog) {
         UnlockAmountsDialog(
@@ -507,11 +490,19 @@ fun WebWorkspaceScreen(
             onUnlocked = {
                 viewModel.unlockAmounts()
                 showUnlockDialog = false
-                if (pendingOpenInvoiceAfterUnlock && viewModel.uiState.value.isDateRangeActive) {
+                val liveState = viewModel.uiState.value
+                if (pendingOpenMonthlyInvoiceAfterUnlock) {
+                    pendingOpenMonthlyInvoiceAfterUnlock = false
                     pendingOpenInvoiceAfterUnlock = false
+                    invoiceMonthFilter = invoiceMonthFilter ?: liveState.selectedMonthFilter ?: liveState.currentCalendarMonth
+                    showInvoiceDialog = true
+                } else if (pendingOpenInvoiceAfterUnlock && liveState.isDateRangeActive) {
+                    pendingOpenInvoiceAfterUnlock = false
+                    invoiceMonthFilter = null
                     showInvoiceDialog = true
                 } else {
                     pendingOpenInvoiceAfterUnlock = false
+                    pendingOpenMonthlyInvoiceAfterUnlock = false
                 }
             },
             onSetInitialPinAndUnlock = { pinHash ->
@@ -522,22 +513,32 @@ fun WebWorkspaceScreen(
                 ) {
                     viewModel.unlockAmounts()
                     showUnlockDialog = false
-                    if (pendingOpenInvoiceAfterUnlock && viewModel.uiState.value.isDateRangeActive) {
+                    val liveState = viewModel.uiState.value
+                    if (pendingOpenMonthlyInvoiceAfterUnlock) {
+                        pendingOpenMonthlyInvoiceAfterUnlock = false
                         pendingOpenInvoiceAfterUnlock = false
+                        invoiceMonthFilter = invoiceMonthFilter ?: liveState.selectedMonthFilter ?: liveState.currentCalendarMonth
+                        showInvoiceDialog = true
+                    } else if (pendingOpenInvoiceAfterUnlock && liveState.isDateRangeActive) {
+                        pendingOpenInvoiceAfterUnlock = false
+                        invoiceMonthFilter = null
                         showInvoiceDialog = true
                     } else {
                         pendingOpenInvoiceAfterUnlock = false
+                        pendingOpenMonthlyInvoiceAfterUnlock = false
                     }
                 }
             },
             onOpenSettings = {
                 showUnlockDialog = false
                 pendingOpenInvoiceAfterUnlock = false
+                pendingOpenMonthlyInvoiceAfterUnlock = false
                 showLockSettingsDialog = true
             },
             onDismiss = {
                 showUnlockDialog = false
                 pendingOpenInvoiceAfterUnlock = false
+                pendingOpenMonthlyInvoiceAfterUnlock = false
             }
         )
     }
@@ -586,16 +587,20 @@ fun WebWorkspaceScreen(
         )
     }
 
-    if (showInvoiceDialog && state.isDateRangeActive) {
+    if (showInvoiceDialog && (invoiceMonthFilter != null || state.isDateRangeActive)) {
         InvoiceDialog(
             projects = state.projects,
             shoots = state.shoots,
             payments = state.payments,
             dashboard = state.dashboard,
-            startDateIso = state.dateRangeStart,
-            endDateIso = state.dateRangeEnd,
+            startDateIso = invoiceMonthFilter?.startDateIso() ?: state.dateRangeStart,
+            endDateIso = invoiceMonthFilter?.endDateIso() ?: state.dateRangeEnd,
+            monthlyFilter = invoiceMonthFilter,
             onShowMessage = { msg -> viewModel.showMessage(msg) },
-            onDismiss = { showInvoiceDialog = false }
+            onDismiss = {
+                showInvoiceDialog = false
+                invoiceMonthFilter = null
+            }
         )
     }
 

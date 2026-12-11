@@ -15,8 +15,8 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Generates clean, employer-ready A4 PDF Payment Statements / Invoices using Android's native
- * [PdfDocument] and provides zero-permission Save (SAF) and Share (FileProvider / WhatsApp) helpers.
+ * Generates clean, employer-ready A4 PDF Invoices & Work Reports using Android's native
+ * [PdfDocument] and provides zero-permission Save (SAF) and standard Android Share (FileProvider) helpers.
  */
 object InvoicePdfExporter {
 
@@ -26,8 +26,6 @@ object InvoicePdfExporter {
     private const val CONTENT_WIDTH = PAGE_WIDTH - (MARGIN * 2f)
     private const val FOOTER_RESERVED = 44f
     private const val EXPORTS_DIR = "exports"
-    private const val WHATSAPP_PACKAGE = "com.whatsapp"
-    private const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
 
     // Clean, professional statement palette matching SAMYGRAPHER
     private val colorPrimaryOrange = Color.parseColor("#E85D04")
@@ -266,14 +264,13 @@ object InvoicePdfExporter {
     }
 
     /**
-     * Builds a secure [Intent.ACTION_SEND] for sharing the PDF statement via WhatsApp or any share target
-     * using the app's configured [FileProvider] authority.
+     * Builds a secure [Intent.ACTION_SEND] chooser for sharing the PDF invoice & work report
+     * via standard Android sharing using the app's configured [FileProvider] authority.
      */
     fun buildSharePdfIntent(
         context: Context,
         pdfFile: File,
-        invoice: InvoiceData,
-        preferWhatsApp: Boolean = false
+        invoice: InvoiceData
     ): Intent {
         val uri = FileProvider.getUriForFile(
             context,
@@ -281,7 +278,7 @@ object InvoicePdfExporter {
             pdfFile
         )
         val summaryText = buildString {
-            append("${invoice.studioName} – Invoice\n")
+            append("${invoice.studioName} – ${invoice.reportTitle}\n")
             append("Invoice #: ${invoice.invoiceNumber}\n")
             append("Invoice Date: ${invoice.invoiceDateDisplay}\n")
             append("Period: ${invoice.startDateDisplay} – ${invoice.endDateDisplay}\n")
@@ -292,24 +289,12 @@ object InvoicePdfExporter {
         val baseIntent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "${invoice.studioName} Payment Statement ${invoice.invoiceNumber}")
+            putExtra(Intent.EXTRA_SUBJECT, "${invoice.studioName} ${invoice.reportTitle} ${invoice.invoiceNumber}")
             putExtra(Intent.EXTRA_TEXT, summaryText)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
-        if (preferWhatsApp) {
-            val pm = context.packageManager
-            val waPkg = listOf(WHATSAPP_PACKAGE, WHATSAPP_BUSINESS_PACKAGE).firstOrNull { pkg ->
-                val testIntent = Intent(baseIntent).setPackage(pkg)
-                testIntent.resolveActivity(pm) != null
-            }
-            if (waPkg != null) {
-                baseIntent.setPackage(waPkg)
-                return baseIntent
-            }
-        }
-
-        return Intent.createChooser(baseIntent, "Share SAMYGRAPHER Invoice PDF").apply {
+        return Intent.createChooser(baseIntent, "Share SAMYGRAPHER Invoice & Work Report PDF").apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
@@ -350,13 +335,17 @@ object InvoicePdfExporter {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
 
-        // Studio Title (Left) & PAYMENT STATEMENT (Right)
+        // Studio Title (Left) & Report Type (Right)
         canvas.drawText(invoice.studioName, MARGIN, y, studioPaint)
-        val invWord = "PAYMENT STATEMENT"
+        val invWord = if (invoice.reportTitle.contains("Monthly", ignoreCase = true)) {
+            "MONTHLY WORK REPORT"
+        } else {
+            "INVOICE & WORK REPORT"
+        }
         canvas.drawText(invWord, PAGE_WIDTH - MARGIN - tagPaint.measureText(invWord), y - 2f, tagPaint)
 
         y += 14f
-        canvas.drawText("Work & Payment Invoice", MARGIN, y, subPaint)
+        canvas.drawText("${invoice.reportTitle} • ${invoice.reportSubtitle}", MARGIN, y, subPaint)
         val invNoText = "Invoice #: ${invoice.invoiceNumber}"
         canvas.drawText(invNoText, PAGE_WIDTH - MARGIN - boldSmallPaint.measureText(invNoText), y, boldSmallPaint)
 

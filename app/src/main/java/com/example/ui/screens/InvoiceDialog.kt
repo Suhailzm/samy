@@ -45,6 +45,7 @@ fun InvoiceDialog(
     dashboard: DashboardMetrics,
     startDateIso: String,
     endDateIso: String,
+    monthlyFilter: YearMonthFilter? = null,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -52,21 +53,32 @@ fun InvoiceDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedClientFilter by remember(startDateIso, endDateIso) { mutableStateOf<String?>(null) }
+    var selectedClientFilter by remember(monthlyFilter, startDateIso, endDateIso) { mutableStateOf<String?>(null) }
     var isExporting by remember { mutableStateOf(false) }
     var pendingSaveFile by remember { mutableStateOf<File?>(null) }
     var statusFeedback by remember { mutableStateOf<String?>(null) }
 
-    val invoice = remember(projects, shoots, payments, dashboard, startDateIso, endDateIso, selectedClientFilter) {
-        ProjectFilterAndInvoice.buildInvoiceData(
-            projects = projects,
-            payments = payments,
-            startDateIso = startDateIso,
-            endDateIso = endDateIso,
-            clientFilter = selectedClientFilter,
-            shoots = shoots,
-            dashboard = dashboard
-        )
+    val invoice = remember(projects, shoots, payments, dashboard, monthlyFilter, startDateIso, endDateIso, selectedClientFilter) {
+        if (monthlyFilter != null) {
+            ProjectFilterAndInvoice.buildMonthlyInvoiceData(
+                projects = projects,
+                payments = payments,
+                monthFilter = monthlyFilter,
+                clientFilter = selectedClientFilter,
+                shoots = shoots,
+                dashboard = dashboard
+            )
+        } else {
+            ProjectFilterAndInvoice.buildInvoiceData(
+                projects = projects,
+                payments = payments,
+                startDateIso = startDateIso,
+                endDateIso = endDateIso,
+                clientFilter = selectedClientFilter,
+                shoots = shoots,
+                dashboard = dashboard
+            )
+        }
     }
 
     val createPdfLauncher = rememberLauncherForActivityResult(
@@ -115,7 +127,7 @@ fun InvoiceDialog(
         }
     }
 
-    fun exportAndSharePdf(currentInvoice: InvoiceData, preferWhatsApp: Boolean) {
+    fun exportAndSharePdf(currentInvoice: InvoiceData) {
         if (isExporting) return
         scope.launch {
             isExporting = true
@@ -129,15 +141,10 @@ fun InvoiceDialog(
                     val shareIntent = InvoicePdfExporter.buildSharePdfIntent(
                         context = context,
                         pdfFile = pdfFile,
-                        invoice = currentInvoice,
-                        preferWhatsApp = preferWhatsApp
+                        invoice = currentInvoice
                     )
                     context.startActivity(shareIntent)
-                    statusFeedback = if (preferWhatsApp) {
-                        "Opened WhatsApp / Share."
-                    } else {
-                        "Opened share options."
-                    }
+                    statusFeedback = "Opened share options."
                 } catch (_: ActivityNotFoundException) {
                     val msg = "No app found to share the PDF."
                     statusFeedback = msg
@@ -246,9 +253,11 @@ fun InvoiceDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Payment Statement / Invoice",
+                                text = "${invoice.reportTitle} • ${invoice.reportSubtitle}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.inkSecondary
+                                color = c.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -526,66 +535,33 @@ fun InvoiceDialog(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    OutlinedButton(
+                        onClick = { exportAndSharePdf(invoice) },
+                        enabled = !isExporting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("invoice_share_pdf_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, c.cardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = c.cardSurface,
+                            contentColor = c.inkPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Button(
-                            onClick = { exportAndSharePdf(invoice, preferWhatsApp = true) },
-                            enabled = !isExporting,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("invoice_share_whatsapp_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = c.paidGreen,
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "WhatsApp",
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { exportAndSharePdf(invoice, preferWhatsApp = false) },
-                            enabled = !isExporting,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("invoice_share_pdf_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, c.cardBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = c.cardSurface,
-                                contentColor = c.inkPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Share PDF",
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Share PDF",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

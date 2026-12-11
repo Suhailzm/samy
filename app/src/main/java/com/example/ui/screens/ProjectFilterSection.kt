@@ -44,6 +44,7 @@ fun ProjectMonthAndDateRangeCard(
     onUpdateDateRange: (String, String) -> Unit,
     onClearDateRange: () -> Unit,
     onAmountTap: () -> Unit,
+    onGenerateMonthlyInvoiceClick: () -> Unit = {},
     onGenerateInvoiceClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -211,6 +212,36 @@ fun ProjectMonthAndDateRangeCard(
                         )
                     }
                 }
+            }
+        }
+
+        if (selectedMonthFilter != null) {
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onGenerateMonthlyInvoiceClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("generate_monthly_invoice_button"),
+                shape = RoundedCornerShape(11.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = c.orangePrimary,
+                    contentColor = Color.White
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Description,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Monthly Invoice & Work Report (${selectedMonthFilter.shortLabel()})",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -382,7 +413,7 @@ fun ProjectMonthAndDateRangeCard(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Generate Invoice",
+                                text = "Custom Range Invoice & Work Report",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
                             )

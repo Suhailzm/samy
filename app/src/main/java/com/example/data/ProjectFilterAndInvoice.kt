@@ -31,6 +31,17 @@ data class YearMonthFilter(
 
     fun isoPrefix(): String = String.format(Locale.US, "%04d-%02d", year, month)
 
+    fun daysInMonth(): Int = when (month) {
+        1, 3, 5, 7, 8, 10, 12 -> 31
+        4, 6, 9, 11 -> 30
+        2 -> if ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)) 29 else 28
+        else -> 30
+    }
+
+    fun startDateIso(): String = String.format(Locale.US, "%04d-%02d-01", year, month)
+
+    fun endDateIso(): String = String.format(Locale.US, "%04d-%02d-%02d", year, month, daysInMonth())
+
     fun previousMonth(): YearMonthFilter {
         return if (month == 1) {
             YearMonthFilter(year = (year - 1).coerceAtLeast(1970), month = 12)
@@ -126,6 +137,8 @@ data class InvoiceLineItem(
 @Immutable
 data class InvoiceData(
     val studioName: String = "SAMYGRAPHER",
+    val reportTitle: String = "Invoice & Work Report",
+    val reportSubtitle: String = "Custom Date Range",
     val clientName: String,
     val invoiceNumber: String,
     val invoiceDateIso: String,
@@ -658,6 +671,106 @@ object ProjectFilterAndInvoice {
 
         return InvoiceData(
             studioName = "SAMYGRAPHER",
+            reportTitle = "Invoice & Work Report",
+            reportSubtitle = "Custom Date Range",
+            clientName = resolvedClientName,
+            invoiceNumber = invoiceNumber,
+            invoiceDateIso = cleanInvoiceDate,
+            invoiceDateDisplay = FormatUtils.formatDateDisplay(cleanInvoiceDate),
+            startDateIso = start,
+            endDateIso = end,
+            startDateDisplay = FormatUtils.formatDateDisplay(start),
+            endDateDisplay = FormatUtils.formatDateDisplay(end),
+            items = items,
+            totalProjectsCount = items.size,
+            totalCompletedWork = totalCompletedWork,
+            availableClientsInRange = availableClients,
+            selectedClientFilter = normalizedClientFilter
+        )
+    }
+
+    /**
+     * Builds a Monthly Invoice & Work Report strictly aligned with the Monthly Dashboard
+     * for [monthFilter] using actual project dates & workflow status history (never duplicating
+     * projects across months, including all 5 completed editing workflow stages, and excluding
+     * in-progress `EDITING_CHAL_RAHI_HAI` projects).
+     */
+    fun buildMonthlyInvoiceData(
+        projects: List<TrackerProject>,
+        payments: List<TrackerPayment>,
+        monthFilter: YearMonthFilter,
+        clientFilter: String? = null,
+        invoiceDateIso: String = FormatUtils.todayIso(),
+        shoots: List<TrackerShoot> = emptyList(),
+        dashboard: DashboardMetrics? = null
+    ): InvoiceData {
+        val start = monthFilter.startDateIso()
+        val end = monthFilter.endDateIso()
+
+        val monthProjects = filterAndSortProjectsByMonth(projects, monthFilter)
+            .sortedWith(
+                compareBy<TrackerProject> { effectiveDashboardDateIso(it) }
+                    .thenBy { it.createdAt?.seconds ?: 0L }
+                    .thenBy { it.projectName.lowercase(Locale.ENGLISH) }
+            )
+        val completedMonthProjects = monthProjects.filter { isCompletedForInvoice(it) }
+
+        val availableClients = completedMonthProjects
+            .map { it.client.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ENGLISH) }
+            .sortedBy { it.lowercase(Locale.ENGLISH) }
+
+        val normalizedClientFilter = clientFilter?.trim()?.takeIf { it.isNotEmpty() }
+        val selectedCompletedProjects = if (normalizedClientFilter != null) {
+            completedMonthProjects.filter { it.client.trim().equals(normalizedClientFilter, ignoreCase = true) }
+        } else {
+            completedMonthProjects
+        }
+
+        val items = selectedCompletedProjects.mapIndexed { idx, p ->
+            val dateIso = effectiveDashboardDateIso(p).ifBlank { effectiveProjectDateIso(p) }
+            val dateDisplay = if (dateIso.isNotEmpty()) FormatUtils.formatDateDisplay(dateIso) else NOT_AVAILABLE
+            InvoiceLineItem(
+                index = idx + 1,
+                projectId = p.id,
+                projectName = p.projectName.trim().ifEmpty { NOT_AVAILABLE },
+                clientName = p.client.trim().ifEmpty { NOT_AVAILABLE },
+                workDetails = buildWorkDetails(p),
+                projectDateIso = dateIso,
+                projectDateDisplay = dateDisplay,
+                projectStatus = invoiceStatusLabel(p),
+                quantity = max(1, p.quantity),
+                amount = FormatUtils.roundMoney(max(0.0, p.amount))
+            )
+        }
+
+        val totalCompletedWork = FormatUtils.roundMoney(
+            selectedCompletedProjects.sumOf { max(0.0, it.amount) }
+        )
+
+        val resolvedClientName = when {
+            normalizedClientFilter != null -> normalizedClientFilter
+            availableClients.size == 1 -> availableClients.first()
+            availableClients.size in 2..3 -> availableClients.joinToString(", ")
+            availableClients.size > 3 -> "${availableClients.take(2).joinToString(", ")} +${availableClients.size - 2} more"
+            else -> NOT_AVAILABLE
+        }
+
+        val cleanInvoiceDate = if (FormatUtils.isValidIsoDate(invoiceDateIso)) invoiceDateIso else FormatUtils.todayIso()
+        val invoiceNumber = generateInvoiceNumber(
+            invoiceDateIso = cleanInvoiceDate,
+            startDateIso = start,
+            endDateIso = end,
+            clientName = resolvedClientName,
+            projectCount = items.size,
+            totalWorkAmount = totalCompletedWork
+        )
+
+        return InvoiceData(
+            studioName = "SAMYGRAPHER",
+            reportTitle = "Monthly Invoice & Work Report",
+            reportSubtitle = monthFilter.fullLabel(),
             clientName = resolvedClientName,
             invoiceNumber = invoiceNumber,
             invoiceDateIso = cleanInvoiceDate,

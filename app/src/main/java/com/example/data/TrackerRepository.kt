@@ -89,7 +89,6 @@ class TrackerRepository(private val db: FirebaseFirestore) {
     fun observeProjects(uid: String): Flow<List<TrackerProject>> = callbackFlow {
         val path = "users/$uid/projects"
         val registration = projectsCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     handleFirestoreError(error, OperationType.LIST, path)
@@ -99,6 +98,7 @@ class TrackerRepository(private val db: FirebaseFirestore) {
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObject(TrackerProject::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }.orEmpty()
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
                 trySend(list)
             }
         awaitClose { registration.remove() }
@@ -107,7 +107,6 @@ class TrackerRepository(private val db: FirebaseFirestore) {
     fun observeShoots(uid: String): Flow<List<TrackerShoot>> = callbackFlow {
         val path = "users/$uid/shoots"
         val registration = shootsCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     handleFirestoreError(error, OperationType.LIST, path)
@@ -117,6 +116,7 @@ class TrackerRepository(private val db: FirebaseFirestore) {
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObject(TrackerShoot::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }.orEmpty()
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
                 trySend(list)
             }
         awaitClose { registration.remove() }
@@ -125,7 +125,6 @@ class TrackerRepository(private val db: FirebaseFirestore) {
     fun observePayments(uid: String): Flow<List<TrackerPayment>> = callbackFlow {
         val path = "users/$uid/payments"
         val registration = paymentsCol(uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     handleFirestoreError(error, OperationType.LIST, path)
@@ -135,6 +134,7 @@ class TrackerRepository(private val db: FirebaseFirestore) {
                 val list = snapshot?.documents?.mapNotNull { doc ->
                     doc.toObject(TrackerPayment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }.orEmpty()
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
                 trySend(list)
             }
         awaitClose { registration.remove() }

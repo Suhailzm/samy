@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -39,9 +38,6 @@ import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.quickupdate.QuickUpdateDialog
 import com.example.ui.theme.TrackerColors
-import com.example.ui.whatsapp.WhatsAppAutomationOverlays
-import com.example.ui.whatsapp.WhatsAppSuggestionBanner
-import com.example.ui.whatsapp.rememberWhatsAppAutomationController
 import com.example.viewmodel.TrackerUiState
 import com.example.viewmodel.TrackerViewModel
 import com.google.firebase.auth.FirebaseUser
@@ -142,17 +138,14 @@ fun TrackerHomeScreen(
     var showLockSettingsDialog by remember { mutableStateOf(false) }
     var showAccountMenu by remember { mutableStateOf(false) }
     var showInvoiceDialog by remember { mutableStateOf(false) }
+    var invoiceMonthFilter by remember { mutableStateOf<YearMonthFilter?>(null) }
     var pendingOpenInvoiceAfterUnlock by remember { mutableStateOf(false) }
+    var pendingOpenMonthlyInvoiceAfterUnlock by remember { mutableStateOf(false) }
     var showQuickUpdateDialog by remember { mutableStateOf(false) }
 
     var pendingDeleteProject by remember { mutableStateOf<TrackerProject?>(null) }
     var pendingDeleteShoot by remember { mutableStateOf<TrackerShoot?>(null) }
     var pendingDeletePayment by remember { mutableStateOf<TrackerPayment?>(null) }
-
-    val (whatsAppController, whatsAppSuggestions) = rememberWhatsAppAutomationController(
-        userId = currentUser.uid,
-        viewModel = viewModel
-    )
 
     val handleEyeClick: () -> Unit = {
         if (state.amountsUnlocked) {
@@ -284,21 +277,6 @@ fun TrackerHomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Incoming WhatsApp Business Suggestion Banner (shown only when matched client notification arrives)
-            if (whatsAppSuggestions.isNotEmpty()) {
-                item(key = "whatsapp_suggestions", contentType = "whatsapp_banner") {
-                    WhatsAppSuggestionBanner(
-                        suggestions = whatsAppSuggestions,
-                        onReviewSuggestion = { suggestion ->
-                            whatsAppController.activeSuggestionForReview = suggestion
-                        },
-                        onDismissSuggestion = { suggestion ->
-                            whatsAppController.dismissSuggestion(suggestion)
-                        }
-                    )
-                }
-            }
-
             // Compact Top Header Bar (No manual theme selector — follows device theme automatically)
             item(key = "header", contentType = "header") {
                 Row(
@@ -344,29 +322,6 @@ fun TrackerHomeScreen(
                                     contentDescription = if (state.amountsUnlocked) "Hide amounts" else "Show amounts",
                                     tint = if (state.amountsUnlocked) c.orangePrimary else c.inkPrimary,
                                     modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-
-                        // WhatsApp Business Automation Button
-                        Surface(
-                            onClick = { whatsAppController.openSettings() },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (whatsAppSuggestions.isNotEmpty()) c.paidGreenSoftBg else c.cardSurface,
-                            border = BorderStroke(
-                                1.dp,
-                                if (whatsAppSuggestions.isNotEmpty()) c.paidGreenBorder else c.cardBorder
-                            ),
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("whatsapp_settings_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Chat,
-                                    contentDescription = "WhatsApp Business Automation",
-                                    tint = c.paidGreen,
-                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
@@ -857,15 +812,32 @@ fun TrackerHomeScreen(
                         if (!state.amountsUnlocked) showUnlockDialog = true
                         else viewModel.recordUserActivity()
                     },
+                    onGenerateMonthlyInvoiceClick = {
+                        viewModel.recordUserActivity()
+                        val targetMonth = state.selectedMonthFilter ?: state.currentCalendarMonth
+                        if (!state.amountsUnlocked) {
+                            invoiceMonthFilter = targetMonth
+                            pendingOpenMonthlyInvoiceAfterUnlock = true
+                            pendingOpenInvoiceAfterUnlock = false
+                            viewModel.showMessage("Monthly invoice dekhne ke liye pehle amounts unlock karein.")
+                            showUnlockDialog = true
+                        } else {
+                            invoiceMonthFilter = targetMonth
+                            showInvoiceDialog = true
+                        }
+                    },
                     onGenerateInvoiceClick = {
                         viewModel.recordUserActivity()
                         if (!state.isDateRangeActive) {
                             viewModel.showMessage("Invoice banane ke liye pehle valid Start Date aur End Date select karein.")
                         } else if (!state.amountsUnlocked) {
+                            invoiceMonthFilter = null
                             pendingOpenInvoiceAfterUnlock = true
+                            pendingOpenMonthlyInvoiceAfterUnlock = false
                             viewModel.showMessage("Invoice dekhne ke liye pehle amounts unlock karein.")
                             showUnlockDialog = true
                         } else {
+                            invoiceMonthFilter = null
                             showInvoiceDialog = true
                         }
                     }
@@ -937,7 +909,6 @@ fun TrackerHomeScreen(
                                 }
                             },
                             onPreviousStage = { viewModel.revertProjectStage(project) },
-                            onOpenWhatsApp = { whatsAppController.openProjectActions(project) },
                             onEdit = {
                                 viewModel.recordUserActivity()
                                 editingProject = project
@@ -1031,7 +1002,6 @@ fun TrackerHomeScreen(
                                 }
                             },
                             onPreviousStage = { viewModel.revertProjectStage(project) },
-                            onOpenWhatsApp = { whatsAppController.openProjectActions(project) },
                             onEdit = {
                                 viewModel.recordUserActivity()
                                 editingProject = project
@@ -1416,11 +1386,18 @@ fun TrackerHomeScreen(
             onUnlocked = {
                 viewModel.unlockAmounts()
                 showUnlockDialog = false
-                if (pendingOpenInvoiceAfterUnlock && state.isDateRangeActive) {
+                if (pendingOpenMonthlyInvoiceAfterUnlock) {
+                    pendingOpenMonthlyInvoiceAfterUnlock = false
                     pendingOpenInvoiceAfterUnlock = false
+                    invoiceMonthFilter = invoiceMonthFilter ?: state.selectedMonthFilter ?: state.currentCalendarMonth
+                    showInvoiceDialog = true
+                } else if (pendingOpenInvoiceAfterUnlock && state.isDateRangeActive) {
+                    pendingOpenInvoiceAfterUnlock = false
+                    invoiceMonthFilter = null
                     showInvoiceDialog = true
                 } else {
                     pendingOpenInvoiceAfterUnlock = false
+                    pendingOpenMonthlyInvoiceAfterUnlock = false
                 }
             },
             onSetInitialPinAndUnlock = { pinHash ->
@@ -1431,36 +1408,49 @@ fun TrackerHomeScreen(
                 ) {
                     viewModel.unlockAmounts()
                     showUnlockDialog = false
-                    if (pendingOpenInvoiceAfterUnlock && state.isDateRangeActive) {
+                    if (pendingOpenMonthlyInvoiceAfterUnlock) {
+                        pendingOpenMonthlyInvoiceAfterUnlock = false
                         pendingOpenInvoiceAfterUnlock = false
+                        invoiceMonthFilter = invoiceMonthFilter ?: state.selectedMonthFilter ?: state.currentCalendarMonth
+                        showInvoiceDialog = true
+                    } else if (pendingOpenInvoiceAfterUnlock && state.isDateRangeActive) {
+                        pendingOpenInvoiceAfterUnlock = false
+                        invoiceMonthFilter = null
                         showInvoiceDialog = true
                     } else {
                         pendingOpenInvoiceAfterUnlock = false
+                        pendingOpenMonthlyInvoiceAfterUnlock = false
                     }
                 }
             },
             onOpenSettings = {
                 showUnlockDialog = false
                 pendingOpenInvoiceAfterUnlock = false
+                pendingOpenMonthlyInvoiceAfterUnlock = false
                 showLockSettingsDialog = true
             },
             onDismiss = {
                 showUnlockDialog = false
                 pendingOpenInvoiceAfterUnlock = false
+                pendingOpenMonthlyInvoiceAfterUnlock = false
             }
         )
     }
 
-    if (showInvoiceDialog && state.isDateRangeActive) {
+    if (showInvoiceDialog && (invoiceMonthFilter != null || state.isDateRangeActive)) {
         InvoiceDialog(
             projects = state.projects,
             shoots = state.shoots,
             payments = state.payments,
             dashboard = state.dashboard,
-            startDateIso = state.dateRangeStart,
-            endDateIso = state.dateRangeEnd,
+            startDateIso = invoiceMonthFilter?.startDateIso() ?: state.dateRangeStart,
+            endDateIso = invoiceMonthFilter?.endDateIso() ?: state.dateRangeEnd,
+            monthlyFilter = invoiceMonthFilter,
             onShowMessage = { msg -> viewModel.showMessage(msg) },
-            onDismiss = { showInvoiceDialog = false }
+            onDismiss = {
+                showInvoiceDialog = false
+                invoiceMonthFilter = null
+            }
         )
     }
 
@@ -1503,13 +1493,6 @@ fun TrackerHomeScreen(
             onDismiss = { pendingDeletePayment = null }
         )
     }
-
-    WhatsAppAutomationOverlays(
-        controller = whatsAppController,
-        suggestions = whatsAppSuggestions,
-        state = state,
-        isSubmitting = isSubmitting
-    )
 
     if (showQuickUpdateDialog) {
         QuickUpdateDialog(
@@ -1710,7 +1693,6 @@ private fun ProjectTrackerCard(
     onNextStage: () -> Unit,
     onDirectClose: () -> Unit,
     onPreviousStage: () -> Unit,
-    onOpenWhatsApp: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1951,35 +1933,6 @@ private fun ProjectTrackerCard(
             }
             Spacer(Modifier.height(8.dp))
         }
-
-        // Row 5.5: WhatsApp Business Quick Hub Button
-        OutlinedButton(
-            onClick = onOpenWhatsApp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .testTag("project_whatsapp_${project.id}"),
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.dp, c.paidGreenBorder),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = c.paidGreenSoftBg,
-                contentColor = c.paidGreen
-            ),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.Chat,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "WhatsApp Business Actions",
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        Spacer(Modifier.height(8.dp))
 
         // Row 6: Pichhla step (when available) + Outlined Edit + Outlined Delete
         Row(

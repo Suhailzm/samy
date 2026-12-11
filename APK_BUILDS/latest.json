@@ -1,10 +1,10 @@
 {
   "packageName": "com.aistudio.samygrapher.kxrmvq",
-  "versionCode": 5,
-  "versionName": "1.4",
-  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v5.apk",
-  "apkSize": 27490812,
-  "apkSha256": "3292fda7b069f2b37896f5acf7494ded698a4c17fa3327b3ebeb176df66b1ed6",
+  "versionCode": 6,
+  "versionName": "1.5",
+  "apkUrl": "https://github.com/Suhailzm/samy/raw/refs/heads/main/APK_BUILDS/SAMYGRAPHER_v6.apk",
+  "apkSize": 27342213,
+  "apkSha256": "868eab2173f653cd68167934b4661e56bac480c154f738cd52c28b5ff3fedc97",
   "signingCertSha256": "d8df06eb1b6bb364c0f647e3aeb4c780a9c9ec82c09625641893fcb9f7a706cd",
-  "releaseNotes": "Added Smart Quick Project Update System with Hindi/Hinglish voice commands, 1-tap quick batch updates, unlimited numbered change rounds, and safe confirmation for uncertain matches."
+  "releaseNotes": "Removed WhatsApp automation and NotificationListenerService, added Monthly Invoice & Work Report PDF export with standard Android sharing, and preserved Smart Quick Update and all existing data."
 }
