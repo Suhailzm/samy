@@ -54,6 +54,14 @@ object WebStateSerializer {
             put("editingPaisaReceived", FormatUtils.formatMaskedCurrency(e.editingPaisaReceived, unlocked))
             put("editingAdvanceReceived", FormatUtils.formatMaskedCurrency(e.editingAdvanceReceived, unlocked))
             put("editingRemaining", FormatUtils.formatMaskedCurrency(e.editingRemaining, unlocked))
+            put("additionalEditingPaymentsReceived", FormatUtils.formatMaskedCurrency(e.additionalEditingPaymentsReceived, unlocked))
+            put("periodEditingWorkCompleted", FormatUtils.formatMaskedCurrency(e.periodEditingWorkCompleted, unlocked))
+            put("periodEditingPaymentsReceived", FormatUtils.formatMaskedCurrency(e.periodEditingPaymentsReceived, unlocked))
+            put("openingAdvanceBalance", FormatUtils.formatMaskedCurrency(e.openingAdvanceBalance, unlocked))
+            put("openingPaymentDue", FormatUtils.formatMaskedCurrency(e.openingPaymentDue, unlocked))
+            put("paymentsAdjusted", FormatUtils.formatMaskedCurrency(e.paymentsAdjusted, unlocked))
+            put("hasAdvanceBalance", e.editingAdvanceReceived > 0.005)
+            put("hasPaymentDue", e.editingRemaining > 0.005)
         }
 
         val s = state.dashboard.shoot
@@ -69,6 +77,30 @@ object WebStateSerializer {
             put("editing", editingObj)
             put("shoot", shootObj)
         })
+
+        val monthlyReportObj = state.monthlyEditingReport?.let { rep ->
+            JSONObject().apply {
+                put("startDateIso", rep.startDateIso)
+                put("endDateIso", rep.endDateIso)
+                put("openingAdvanceBalance", FormatUtils.formatMaskedCurrency(rep.openingAdvanceBalance, unlocked))
+                put("openingPaymentDue", FormatUtils.formatMaskedCurrency(rep.openingPaymentDue, unlocked))
+                put("hasOpeningDue", rep.openingPaymentDue > 0.005)
+                put("advanceReceivedDuringPeriod", FormatUtils.formatMaskedCurrency(rep.advanceReceivedDuringPeriod, unlocked))
+                put("editingWorkCompletedDuringPeriod", FormatUtils.formatMaskedCurrency(rep.editingWorkCompletedDuringPeriod, unlocked))
+                put("paymentsAdjusted", FormatUtils.formatMaskedCurrency(rep.paymentsAdjusted, unlocked))
+                put("closingAdvanceBalance", FormatUtils.formatMaskedCurrency(rep.closingAdvanceBalance, unlocked))
+                put("closingPaymentDue", FormatUtils.formatMaskedCurrency(rep.closingPaymentDue, unlocked))
+                put("hasClosingAdvance", rep.closingAdvanceBalance > 0.005)
+                put("hasClosingDue", rep.closingPaymentDue > 0.005)
+            }
+        }
+        root.put("monthlyEditingReport", monthlyReportObj ?: JSONObject.NULL)
+
+        val auditObj = JSONObject().apply {
+            put("hasIssues", state.editingAudit.hasIssues)
+            put("summaryMessage", state.editingAudit.summaryMessage())
+        }
+        root.put("editingAudit", auditObj)
 
         val stageCountsObj = JSONObject().apply {
             put("ALL", state.stageCounts[null] ?: 0)
@@ -132,8 +164,12 @@ object WebStateSerializer {
                 put("errorMessage", summary.errorMessage.orEmpty())
                 put("projectCount", summary.projectCount)
                 put("completedProjectCount", summary.completedProjectCount)
+                put("openingAdvanceBalance", FormatUtils.formatMaskedCurrency(summary.openingAdvanceBalance, unlocked))
+                put("openingPaymentDue", FormatUtils.formatMaskedCurrency(summary.openingPaymentDue, unlocked))
+                put("hasOpeningDue", summary.openingPaymentDue > 0.005)
                 put("totalWorkAmount", FormatUtils.formatMaskedCurrency(summary.totalWorkAmount, unlocked))
                 put("paymentReceived", FormatUtils.formatMaskedCurrency(summary.paymentReceived, unlocked))
+                put("paymentsAdjusted", FormatUtils.formatMaskedCurrency(summary.paymentsAdjusted, unlocked))
                 put("advanceAmount", FormatUtils.formatMaskedCurrency(summary.advanceAmount, unlocked))
                 put("hasExtraAdvance", summary.advanceAmount > 0.005)
                 put("remainingBalance", FormatUtils.formatMaskedCurrency(summary.remainingBalance, unlocked))

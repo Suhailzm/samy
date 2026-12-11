@@ -100,7 +100,10 @@ data class MonthlyDashboardData(
     val shoots: List<TrackerShoot>,
     val payments: List<TrackerPayment>,
     val dashboard: DashboardMetrics,
-    val paymentBadges: Map<String, PaymentBadgeStatus>
+    val paymentBadges: Map<String, PaymentBadgeStatus>,
+    val editingPeriodReport: EditingPeriodLedgerReport? = null,
+    val editingAccountSummary: EditingAccountSummary = EditingAccountSummary(),
+    val editingAudit: EditingAccountingAudit = EditingAccountingAudit()
 )
 
 @Immutable
@@ -111,13 +114,17 @@ data class DateRangeSummary(
     val errorMessage: String? = null,
     val projectCount: Int = 0,
     val completedProjectCount: Int = 0,
+    val openingAdvanceBalance: Double = 0.0,
+    val openingPaymentDue: Double = 0.0,
     val totalWorkAmount: Double = 0.0,
     val paymentReceived: Double = 0.0,
+    val paymentsAdjusted: Double = 0.0,
     val advanceAmount: Double = 0.0,
     val remainingBalance: Double = 0.0,
     val paymentStatus: String = "No Projects",
     val projects: List<TrackerProject> = emptyList(),
-    val editingPaymentsInRange: List<TrackerPayment> = emptyList()
+    val editingPaymentsInRange: List<TrackerPayment> = emptyList(),
+    val periodReport: EditingPeriodLedgerReport? = null
 )
 
 @Immutable
@@ -397,8 +404,15 @@ object ProjectFilterAndInvoice {
 
     /**
      * Computes a completely consistent Monthly Dashboard snapshot (projects, shoots, payments,
-     * Editing & Shoot earnings metrics, and payment badges) for [monthFilter] (or All Months if null).
-     * Strictly read-only — preserves all historical records in every other month untouched.
+     * Editing & Shoot earnings metrics, carry-forward Opening/Closing Editing ledger, and payment badges)
+     * for [monthFilter] (or All Months if null).
+     *
+     * Key Accounting Guarantees:
+     * - Strictly read-only — preserves all historical records in every other month untouched.
+     * - For a specific [monthFilter], Editing Opening Balance carries forward from ALL prior months
+     *   (`< monthStart`), adjusts against Editing work completed during the month, and produces the
+     *   exact historically accurate Closing Advance Balance or Closing Payment Due (never both positive).
+     * - Shoot accounting remains 100% separate and unchanged.
      */
     fun computeMonthlyDashboardData(
         projects: List<TrackerProject>,
@@ -409,22 +423,108 @@ object ProjectFilterAndInvoice {
         val monthProjects = filterAndSortProjectsByMonth(projects, monthFilter)
         val monthShoots = filterShootsByMonth(shoots, monthFilter)
         val monthPayments = filterPaymentsByMonth(payments, monthFilter)
-        val dashboard = FormatUtils.computeDashboardMetrics(
+        val audit = EditingAccountingEngine.auditRecords(projects, payments)
+
+        val rawMonthDashboard = FormatUtils.computeDashboardMetrics(
             projects = monthProjects,
             shoots = monthShoots,
             payments = monthPayments
         )
-        val paymentBadges = FormatUtils.computeProjectPaymentBadges(
-            projects = monthProjects,
-            payments = monthPayments
+
+        if (monthFilter == null) {
+            val allTimeSummary = EditingAccountingEngine.computeAccountSummary(projects, payments)
+            val allTimeDashboard = rawMonthDashboard.copy(
+                editing = rawMonthDashboard.editing.copy(
+                    totalEditingEarnings = allTimeSummary.totalEditingWorkCompleted,
+                    editingPaisaReceived = allTimeSummary.totalEditingAdvanceReceived,
+                    editingAdvanceReceived = allTimeSummary.editingAdvanceBalanceRemaining,
+                    editingRemaining = allTimeSummary.editingPaymentDue,
+                    additionalEditingPaymentsReceived = allTimeSummary.additionalEditingPaymentsReceived,
+                    periodEditingWorkCompleted = allTimeSummary.totalEditingWorkCompleted,
+                    periodEditingPaymentsReceived = allTimeSummary.totalEditingAdvanceReceived,
+                    openingAdvanceBalance = 0.0,
+                    openingPaymentDue = 0.0,
+                    paymentsAdjusted = allTimeSummary.paymentsAdjusted
+                )
+            )
+            val paymentBadges = FormatUtils.computeProjectPaymentBadges(
+                projects = monthProjects,
+                payments = monthPayments
+            )
+            return MonthlyDashboardData(
+                selectedMonth = null,
+                projects = monthProjects,
+                shoots = monthShoots,
+                payments = monthPayments,
+                dashboard = allTimeDashboard,
+                paymentBadges = paymentBadges,
+                editingPeriodReport = null,
+                editingAccountSummary = allTimeSummary,
+                editingAudit = audit
+            )
+        }
+
+        val periodReport = EditingAccountingEngine.computeMonthlyReport(
+            projects = projects,
+            payments = payments,
+            monthFilter = monthFilter
         )
+        val accountAsOfMonthEnd = EditingAccountSummary(
+            totalEditingAdvanceReceived = periodReport.cumulativeEditingPaymentsReceived,
+            totalEditingWorkCompleted = periodReport.cumulativeEditingWorkCompleted,
+            editingAdvanceBalanceRemaining = periodReport.closingAdvanceBalance,
+            editingPaymentDue = periodReport.closingPaymentDue,
+            additionalEditingPaymentsReceived = periodReport.advanceReceivedDuringPeriod,
+            paymentsAdjusted = periodReport.paymentsAdjusted,
+            netEditingBalance = periodReport.closingNetBalance
+        )
+
+        // Editing dashboard carries forward Opening Advance / Due accurately through the selected month,
+        // while Shoot metrics stay strictly isolated & preserved exactly as before.
+        val dashboardWithCarryForward = rawMonthDashboard.copy(
+            editing = rawMonthDashboard.editing.copy(
+                totalEditingEarnings = periodReport.cumulativeEditingWorkCompleted,
+                editingPaisaReceived = periodReport.cumulativeEditingPaymentsReceived,
+                editingAdvanceReceived = periodReport.closingAdvanceBalance,
+                editingRemaining = periodReport.closingPaymentDue,
+                additionalEditingPaymentsReceived = periodReport.advanceReceivedDuringPeriod,
+                periodEditingWorkCompleted = periodReport.editingWorkCompletedDuringPeriod,
+                periodEditingPaymentsReceived = periodReport.advanceReceivedDuringPeriod,
+                openingAdvanceBalance = periodReport.openingAdvanceBalance,
+                openingPaymentDue = periodReport.openingPaymentDue,
+                paymentsAdjusted = periodReport.paymentsAdjusted
+            )
+        )
+
+        // Allocate cumulative Editing funds up to month end chronologically so prior-month advances
+        // accurately reflect Paid / Partial / Unpaid status on this month's projects.
+        val monthEndIso = monthFilter.endDateIso()
+        val projectsUpToMonthEnd = deduplicateProjects(projects).filter { p ->
+            val d = effectiveDashboardDateIso(p)
+            d.isNotEmpty() && d <= monthEndIso
+        }
+        val paymentsUpToMonthEnd = deduplicatePayments(payments).filter { pay ->
+            val d = effectivePaymentDateIso(pay)
+            d.isNotEmpty() && d <= monthEndIso
+        }
+        val cumulativeBadges = FormatUtils.computeProjectPaymentBadges(
+            projects = projectsUpToMonthEnd,
+            payments = paymentsUpToMonthEnd
+        )
+        val monthBadges = monthProjects.associate { p ->
+            p.id to (cumulativeBadges[p.id] ?: PaymentBadgeStatus.UNPAID)
+        }
+
         return MonthlyDashboardData(
             selectedMonth = monthFilter,
             projects = monthProjects,
             shoots = monthShoots,
             payments = monthPayments,
-            dashboard = dashboard,
-            paymentBadges = paymentBadges
+            dashboard = dashboardWithCarryForward,
+            paymentBadges = monthBadges,
+            editingPeriodReport = periodReport,
+            editingAccountSummary = accountAsOfMonthEnd,
+            editingAudit = audit
         )
     }
 
@@ -482,11 +582,15 @@ object ProjectFilterAndInvoice {
     }
 
     /**
-     * Computes live date-range summary matching the invoice's exact four financial rules:
-     * - Total Completed Work = ONLY Edited & Closed projects in [startDateIso, endDateIso].
-     * - Total Amount Received = directly from the existing Editing Advance Received data source.
-     * - Extra Advance Received = max(0, Total Amount Received - Total Completed Work).
-     * - Remaining Payment Due = max(0, Total Completed Work - Total Amount Received).
+     * Computes a historically accurate Custom Date Range Editing Report with full
+     * Opening -> Period -> Closing carry-forward accounting:
+     *
+     *   Opening Editing Advance Balance (or Opening Due from records strictly < startDateIso)
+     * + Editing Payments Received During Period ([startDateIso, endDateIso])
+     * - Editing Work Completed During Period ([startDateIso, endDateIso])
+     * = Closing Net Editing Balance (either Closing Advance Balance OR Closing Payment Due, never both).
+     *
+     * Strictly excludes Shoot payments and never uses today's live balance as a historical opening balance.
      */
     fun computeDateRangeSummary(
         projects: List<TrackerProject>,
@@ -523,29 +627,22 @@ object ProjectFilterAndInvoice {
             )
         }
 
-        val existingMetrics = dashboard ?: FormatUtils.computeDashboardMetrics(
-            projects = projects,
-            shoots = shoots,
-            payments = payments
-        )
         val rangeProjects = filterProjectsByDateRange(projects, start, end)
-        val completedRangeProjects = rangeProjects.filter { isCompletedForInvoice(it) }
-        val rangePayments = filterEditingPaymentsByDateRange(payments, start, end)
+        val periodReport = EditingAccountingEngine.computePeriodReport(
+            projects = projects,
+            payments = payments,
+            startDateIso = start,
+            endDateIso = end
+        )
 
-        val totalCompletedWork = FormatUtils.roundMoney(
-            completedRangeProjects.sumOf { max(0.0, it.amount) }
-        )
-        val totalAmountReceived = FormatUtils.roundMoney(
-            max(0.0, existingMetrics.editing.editingAdvanceReceived)
-        )
-        val extraAdvance = max(0.0, FormatUtils.roundMoney(totalAmountReceived - totalCompletedWork))
-        val remainingDue = max(0.0, FormatUtils.roundMoney(totalCompletedWork - totalAmountReceived))
         val status = resolvePaymentStatus(
-            projectCount = completedRangeProjects.size,
-            totalWorkAmount = totalCompletedWork,
-            totalPaidAmount = totalAmountReceived,
-            advanceAmount = extraAdvance,
-            remainingBalance = remainingDue
+            projectCount = periodReport.completedProjectCountInPeriod,
+            totalWorkAmount = periodReport.editingWorkCompletedDuringPeriod,
+            totalPaidAmount = FormatUtils.roundMoney(
+                periodReport.openingAdvanceBalance + periodReport.advanceReceivedDuringPeriod
+            ),
+            advanceAmount = periodReport.closingAdvanceBalance,
+            remainingBalance = periodReport.closingPaymentDue
         )
 
         return DateRangeSummary(
@@ -554,14 +651,18 @@ object ProjectFilterAndInvoice {
             isValidRange = true,
             errorMessage = null,
             projectCount = rangeProjects.size,
-            completedProjectCount = completedRangeProjects.size,
-            totalWorkAmount = totalCompletedWork,
-            paymentReceived = totalAmountReceived,
-            advanceAmount = extraAdvance,
-            remainingBalance = remainingDue,
+            completedProjectCount = periodReport.completedProjectCountInPeriod,
+            openingAdvanceBalance = periodReport.openingAdvanceBalance,
+            openingPaymentDue = periodReport.openingPaymentDue,
+            totalWorkAmount = periodReport.editingWorkCompletedDuringPeriod,
+            paymentReceived = periodReport.advanceReceivedDuringPeriod,
+            paymentsAdjusted = periodReport.paymentsAdjusted,
+            advanceAmount = periodReport.closingAdvanceBalance,
+            remainingBalance = periodReport.closingPaymentDue,
             paymentStatus = status,
             projects = rangeProjects,
-            editingPaymentsInRange = rangePayments
+            editingPaymentsInRange = periodReport.editingPaymentsInPeriod,
+            periodReport = periodReport
         )
     }
 

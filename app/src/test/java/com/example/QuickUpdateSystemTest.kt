@@ -337,7 +337,8 @@ class QuickUpdateSystemTest {
             monthFilter = YearMonthFilter(2026, 4)
         )
         assertEquals(1, aprilData.projects.size)
-        assertEquals(12000.0, aprilData.dashboard.editing.totalEditingEarnings, 0.01)
+        assertEquals(12000.0, aprilData.dashboard.editing.periodEditingWorkCompleted, 0.01)
+        assertEquals(19000.0, aprilData.dashboard.editing.totalEditingEarnings, 0.01)
 
         // March 2026 data remains completely intact & isolated
         val marchData = ProjectFilterAndInvoice.computeMonthlyDashboardData(

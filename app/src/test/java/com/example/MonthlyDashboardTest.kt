@@ -143,6 +143,9 @@ class MonthlyDashboardTest {
         val paymentSnapshot = payments.map { it.copy() }
 
         // 1. Current month: December 2026
+        // Prior Editing net through Nov = (8000 + 5500) - (8000 + 4000) = +₹1,500 Opening Advance!
+        // Dec receives ₹4,000 Editing payment & completes ₹6,000 Editing work:
+        // Opening ₹1,500 + Received ₹4,000 - Completed ₹6,000 = -₹500 -> Closing Advance ₹0, Closing Due ₹500
         val decData = ProjectFilterAndInvoice.computeMonthlyDashboardData(
             projects = allProjects,
             shoots = shoots,
@@ -153,11 +156,22 @@ class MonthlyDashboardTest {
         assertEquals(listOf("p_dec_pending", "p_cross_dec"), decData.projects.map { it.id })
         assertEquals(2, decData.dashboard.editing.totalProjects)
         assertEquals(1, decData.dashboard.editing.editedProjectsCount)
-        assertEquals(6000.0, decData.dashboard.editing.totalEditingEarnings, 0.01)
+        assertEquals(18000.0, decData.dashboard.editing.totalEditingEarnings, 0.01) // cumulative through Dec
+        assertEquals(6000.0, decData.dashboard.editing.periodEditingWorkCompleted, 0.01) // Dec only
         assertEquals(2500.0, decData.dashboard.editing.editPending, 0.01)
-        assertEquals(4000.0, decData.dashboard.editing.editingPaisaReceived, 0.01)
+        assertEquals(17500.0, decData.dashboard.editing.editingPaisaReceived, 0.01) // cumulative through Dec
+        assertEquals(4000.0, decData.dashboard.editing.periodEditingPaymentsReceived, 0.01) // Dec only
+        assertEquals(1500.0, decData.dashboard.editing.openingAdvanceBalance, 0.01)
+        assertEquals(5500.0, decData.dashboard.editing.paymentsAdjusted, 0.01)
         assertEquals(0.0, decData.dashboard.editing.editingAdvanceReceived, 0.01)
-        assertEquals(2000.0, decData.dashboard.editing.editingRemaining, 0.01)
+        assertEquals(500.0, decData.dashboard.editing.editingRemaining, 0.01)
+        val decRep = decData.editingPeriodReport!!
+        assertEquals(1500.0, decRep.openingAdvanceBalance, 0.01)
+        assertEquals(4000.0, decRep.advanceReceivedDuringPeriod, 0.01)
+        assertEquals(6000.0, decRep.editingWorkCompletedDuringPeriod, 0.01)
+        assertEquals(5500.0, decRep.paymentsAdjusted, 0.01)
+        assertEquals(0.0, decRep.closingAdvanceBalance, 0.01)
+        assertEquals(500.0, decRep.closingPaymentDue, 0.01)
 
         assertEquals(1, decData.dashboard.shoot.totalShoots)
         assertEquals(9000.0, decData.dashboard.shoot.shootTotalEarned, 0.01)
@@ -168,6 +182,7 @@ class MonthlyDashboardTest {
         assertEquals(PaymentBadgeStatus.UNPAID, decData.paymentBadges["p_dec_pending"])
 
         // 2. Previous month: November 2026 (crossMonthCompletedInDec MUST NOT be duplicated here!)
+        // Prior Editing net through Oct = 8000 - 8000 = ₹0; Nov received ₹5,500, completed ₹4,000 -> Closing Advance ₹1,500
         val novData = ProjectFilterAndInvoice.computeMonthlyDashboardData(
             projects = allProjects,
             shoots = shoots,
@@ -177,9 +192,11 @@ class MonthlyDashboardTest {
         assertEquals(listOf("p_nov_2", "p_nov_1"), novData.projects.map { it.id })
         assertEquals(2, novData.dashboard.editing.totalProjects)
         assertEquals(1, novData.dashboard.editing.editedProjectsCount)
-        assertEquals(4000.0, novData.dashboard.editing.totalEditingEarnings, 0.01)
+        assertEquals(12000.0, novData.dashboard.editing.totalEditingEarnings, 0.01) // cumulative through Nov
+        assertEquals(4000.0, novData.dashboard.editing.periodEditingWorkCompleted, 0.01) // Nov only
         assertEquals(1500.0, novData.dashboard.editing.editPending, 0.01)
-        assertEquals(5500.0, novData.dashboard.editing.editingPaisaReceived, 0.01)
+        assertEquals(13500.0, novData.dashboard.editing.editingPaisaReceived, 0.01) // cumulative through Nov
+        assertEquals(5500.0, novData.dashboard.editing.periodEditingPaymentsReceived, 0.01) // Nov only
         assertEquals(1500.0, novData.dashboard.editing.editingAdvanceReceived, 0.01)
         assertEquals(0.0, novData.dashboard.editing.editingRemaining, 0.01)
 
@@ -360,7 +377,12 @@ class MonthlyDashboardTest {
         assertTrue(janData.shoots.isEmpty())
         assertTrue(janData.payments.isEmpty())
         assertEquals(0, janData.dashboard.editing.totalProjects)
-        assertEquals(0.0, janData.dashboard.editing.totalEditingEarnings, 0.01)
+        assertEquals(0.0, janData.dashboard.editing.periodEditingWorkCompleted, 0.01)
+        assertEquals(0.0, janData.dashboard.editing.periodEditingPaymentsReceived, 0.01)
+        // Dec 2026 closed with ₹500 Editing Due, which carries into Jan 2027 as Opening Due
+        val janRep = janData.editingPeriodReport!!
+        assertEquals(500.0, janRep.openingPaymentDue, 0.01)
+        assertEquals(500.0, janRep.closingPaymentDue, 0.01)
         assertEquals(0.0, janData.dashboard.shoot.shootTotalEarned, 0.01)
 
         // Switching back to Dec 2026 still shows exact saved data
@@ -371,7 +393,7 @@ class MonthlyDashboardTest {
             monthFilter = jan2027.previousMonth()
         )
         assertEquals(YearMonthFilter(2026, 12), decData.selectedMonth)
-        assertEquals(6000.0, decData.dashboard.editing.totalEditingEarnings, 0.01)
+        assertEquals(6000.0, decData.dashboard.editing.periodEditingWorkCompleted, 0.01)
         assertEquals(9000.0, decData.dashboard.shoot.shootTotalEarned, 0.01)
     }
 

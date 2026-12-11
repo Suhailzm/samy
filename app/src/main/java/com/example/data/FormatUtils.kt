@@ -18,7 +18,13 @@ data class EditingEarningsMetrics(
     val editPending: Double = 0.0,
     val editingPaisaReceived: Double = 0.0,
     val editingAdvanceReceived: Double = 0.0,
-    val editingRemaining: Double = 0.0
+    val editingRemaining: Double = 0.0,
+    val additionalEditingPaymentsReceived: Double = 0.0,
+    val periodEditingWorkCompleted: Double = 0.0,
+    val periodEditingPaymentsReceived: Double = 0.0,
+    val openingAdvanceBalance: Double = 0.0,
+    val openingPaymentDue: Double = 0.0,
+    val paymentsAdjusted: Double = 0.0
 )
 
 @Immutable
@@ -326,6 +332,9 @@ object FormatUtils {
         val shootAdvanceReceived = max(0.0, roundMoney(shootPaisaReceived - shootTotalEarned))
         val shootRemaining = max(0.0, roundMoney(shootTotalEarned - shootPaisaReceived))
 
+        val editingPaymentsAdjusted = roundMoney(kotlin.math.min(editingPaisaReceived, totalEditingEarnings))
+        val uniqueEditingPaymentsCount = seenPaymentIds.size
+
         return DashboardMetrics(
             editing = EditingEarningsMetrics(
                 totalProjects = uniqueProjectCount,
@@ -334,7 +343,13 @@ object FormatUtils {
                 editPending = editPending,
                 editingPaisaReceived = editingPaisaReceived,
                 editingAdvanceReceived = editingAdvanceReceived,
-                editingRemaining = editingRemaining
+                editingRemaining = editingRemaining,
+                additionalEditingPaymentsReceived = if (uniqueEditingPaymentsCount > 1) editingPaisaReceived else 0.0,
+                periodEditingWorkCompleted = totalEditingEarnings,
+                periodEditingPaymentsReceived = editingPaisaReceived,
+                openingAdvanceBalance = 0.0,
+                openingPaymentDue = 0.0,
+                paymentsAdjusted = editingPaymentsAdjusted
             ),
             shoot = ShootEarningsMetrics(
                 totalShoots = uniqueShootCount,

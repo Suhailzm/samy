@@ -115,6 +115,9 @@ data class TrackerUiState(
     val payments: List<TrackerPayment> = emptyList(),
     val privacySettings: PrivacyLockSettings = PrivacyLockSettings(),
     val dashboard: DashboardMetrics = DashboardMetrics(),
+    val monthlyEditingReport: EditingPeriodLedgerReport? = null,
+    val editingAccountSummary: EditingAccountSummary = EditingAccountSummary(),
+    val editingAudit: EditingAccountingAudit = EditingAccountingAudit(),
     val paymentBadges: Map<String, PaymentBadgeStatus> = emptyMap(),
     val searchQuery: String = "",
     val selectedStageFilter: ProjectStage? = null, // null = "Sab"
@@ -187,6 +190,8 @@ class TrackerViewModel(
 
     private val _streamError = MutableStateFlow<String?>(null)
     private val inFlightItemIds = mutableSetOf<String>()
+    private var lastPaymentFingerprint: String = ""
+    private var lastPaymentSavedAtMs: Long = 0L
     private var autoLockJob: Job? = null
     private var latestAutoLockSeconds: Int = 60
     private var lastActivityResetMs: Long = 0L
@@ -336,7 +341,7 @@ class TrackerViewModel(
 
             val hasActiveDateRange = rangeSummary?.isValidRange == true
             val activeProjectsForList: List<TrackerProject> = if (hasActiveDateRange) {
-                rangeSummary!!.projects
+                rangeSummary.projects
             } else {
                 monthlyData.projects
             }
@@ -371,6 +376,9 @@ class TrackerViewModel(
                 payments = data.payments,
                 privacySettings = data.privacy,
                 dashboard = monthlyData.dashboard,
+                monthlyEditingReport = monthlyData.editingPeriodReport,
+                editingAccountSummary = monthlyData.editingAccountSummary,
+                editingAudit = monthlyData.editingAudit,
                 paymentBadges = monthlyData.paymentBadges,
                 searchQuery = query,
                 selectedStageFilter = stageFilter,
@@ -690,9 +698,25 @@ class TrackerViewModel(
     }
 
     fun savePayment(payment: TrackerPayment, onDone: () -> Unit) {
+        val nowMs = System.currentTimeMillis()
+        val fingerprint = "${payment.categoryEnum().name}|${FormatUtils.roundMoney(payment.amount)}|${payment.date.trim()}|${payment.note.trim().lowercase()}"
+        if (payment.id.isBlank() &&
+            fingerprint == lastPaymentFingerprint &&
+            (nowMs - lastPaymentSavedAtMs) < 5_000L
+        ) {
+            _snackbarMessage.value = "Same payment abhi save ho chuka hai (duplicate rok diya gaya)."
+            onDone()
+            return
+        }
         runFormAction(
             successMsg = if (payment.id.isBlank()) "Payment save ho gaya" else "Payment update ho gaya",
-            onDone = onDone
+            onDone = {
+                if (payment.id.isBlank()) {
+                    lastPaymentFingerprint = fingerprint
+                    lastPaymentSavedAtMs = System.currentTimeMillis()
+                }
+                onDone()
+            }
         ) {
             repository.savePayment(currentUserId, payment)
         }

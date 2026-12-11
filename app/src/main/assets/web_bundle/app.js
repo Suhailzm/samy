@@ -390,21 +390,38 @@
       '  <span class="quick-update-bolt">&#9889;</span>' +
       "</button>" +
 
-      // A1. Separate Total Editing Earnings Section
-      '<section class="earnings-section" aria-label="Total Editing Earnings">' +
-      '  <div class="section-dot-title"><span class="dot orange"></span>Total Editing Earnings' + renderActiveMonthScopeTag() + "</div>" +
+      // A1. Separate Total Editing Earnings & Advance Accounting Section
+      '<section class="earnings-section" aria-label="Editing Accounting">' +
+      '  <div class="section-dot-title"><span class="dot orange"></span>Editing Accounting' + renderActiveMonthScopeTag() + "</div>" +
       '  <div class="summary-grid">' +
       '    <div class="summary-card"><span class="summary-card-label">Total projects</span><span class="summary-card-value c-ink">' + escapeHtml(dEdit.totalProjects) + "</span></div>" +
       '    <div class="summary-card"><span class="summary-card-label">Edited projects</span><span class="summary-card-value c-orange">' + escapeHtml(dEdit.editedProjectsCount) + "</span></div>" +
-      '    <button type="button" class="summary-card" data-action="unlock-amount"><span class="summary-card-label">Total Editing earnings</span><span class="summary-card-value c-orange">' + escapeHtml(dEdit.totalEditingEarnings) + "</span></button>" +
-      '    <button type="button" class="summary-card" data-action="unlock-amount"><span class="summary-card-label">Edit pending (abhi chal raha)</span><span class="summary-card-value c-amber">' + escapeHtml(dEdit.editPending) + "</span></button>" +
-      '    <button type="button" class="summary-card" data-action="unlock-amount"><span class="summary-card-label">Editing paisa mil gaya</span><span class="summary-card-value c-green">' + escapeHtml(dEdit.editingPaisaReceived) + "</span></button>" +
-      '    <button type="button" class="summary-card" data-action="unlock-amount"><span class="summary-card-label">Editing advance received</span><span class="summary-card-value c-teal">' + escapeHtml(dEdit.editingAdvanceReceived) + "</span></button>" +
+      '    <button type="button" class="summary-card" data-action="unlock-amount">' +
+      '      <span class="summary-card-label">Editing Advance Received</span>' +
+      '      <span class="summary-card-value c-green">' + escapeHtml(dEdit.editingPaisaReceived) + "</span>" +
+      (state.monthlyEditingReport ? '<span class="summary-card-sub">This month: +' + escapeHtml(dEdit.periodEditingPaymentsReceived) + "</span>" : "") +
+      "    </button>" +
+      '    <button type="button" class="summary-card" data-action="unlock-amount">' +
+      '      <span class="summary-card-label">Editing Work Completed</span>' +
+      '      <span class="summary-card-value c-orange">' + escapeHtml(dEdit.totalEditingEarnings) + "</span>" +
+      (state.monthlyEditingReport ? '<span class="summary-card-sub">This month: ' + escapeHtml(dEdit.periodEditingWorkCompleted) + "</span>" : "") +
+      "    </button>" +
+      '    <button type="button" class="summary-card" data-action="unlock-amount">' +
+      '      <span class="summary-card-label">Editing Advance Balance Remaining</span>' +
+      '      <span class="summary-card-value ' + (dEdit.hasAdvanceBalance ? "c-teal" : "c-ink") + '">' + escapeHtml(dEdit.editingAdvanceReceived) + "</span>" +
+      '      <span class="summary-card-sub">Client advance left (not due)</span>' +
+      "    </button>" +
+      '    <button type="button" class="summary-card" data-action="unlock-amount">' +
+      '      <span class="summary-card-label">Edit pending (abhi chal raha)</span>' +
+      '      <span class="summary-card-value c-amber">' + escapeHtml(dEdit.editPending) + "</span>" +
+      "    </button>" +
       "  </div>" +
       '  <button type="button" class="remaining-row-card" data-action="unlock-amount">' +
-      '    <span class="remaining-label">Editing ka itna paisa lena hai</span>' +
-      '    <span class="remaining-value c-orange">' + escapeHtml(dEdit.editingRemaining) + "</span>" +
+      '    <span class="remaining-label">Editing Payment Due</span>' +
+      '    <span class="remaining-value ' + (dEdit.hasPaymentDue ? "c-orange" : "c-green") + '">' + escapeHtml(dEdit.editingRemaining) + "</span>" +
       "  </button>" +
+      renderMonthlyEditingLedgerCard() +
+      renderEditingAuditNotice() +
       "</section>" +
 
       // A2. Separate Shoot Earnings Section
@@ -573,6 +590,38 @@
     );
   }
 
+  function renderMonthlyEditingLedgerCard() {
+    var rep = state && state.monthlyEditingReport ? state.monthlyEditingReport : null;
+    if (!rep) return "";
+    var monthLabel = state.selectedMonthFilter ? state.selectedMonthFilter.label : "Selected Month";
+    return (
+      '<div class="ledger-card" aria-label="Monthly Editing Accounting Report">' +
+      '  <div class="ledger-card-head">' +
+      '    <span class="ledger-card-title">Monthly Editing Report (' + escapeHtml(monthLabel) + ")</span>" +
+      (rep.hasOpeningDue ? '<span class="badge stage-CLIENT_NE_CHANGES_DIYE">Opening Due: ' + escapeHtml(rep.openingPaymentDue) + "</span>" : "") +
+      "  </div>" +
+      '  <div class="range-metrics-grid">' +
+      '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Opening Advance Balance</span><span class="range-metric-val c-teal">' + escapeHtml(rep.openingAdvanceBalance) + "</span></button>" +
+      '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Advance Received During Period</span><span class="range-metric-val c-green">' + escapeHtml(rep.advanceReceivedDuringPeriod) + "</span></button>" +
+      '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Editing Work Completed During Period</span><span class="range-metric-val c-orange">' + escapeHtml(rep.editingWorkCompletedDuringPeriod) + "</span></button>" +
+      '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Payments Adjusted</span><span class="range-metric-val c-ink">' + escapeHtml(rep.paymentsAdjusted) + "</span></button>" +
+      '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Closing Advance Balance</span><span class="range-metric-val ' + (rep.hasClosingAdvance ? "c-teal" : "c-ink") + '">' + escapeHtml(rep.closingAdvanceBalance) + "</span></button>" +
+      '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Closing Payment Due</span><span class="range-metric-val ' + (rep.hasClosingDue ? "c-orange" : "c-green") + '">' + escapeHtml(rep.closingPaymentDue) + "</span></button>" +
+      "  </div>" +
+      "</div>"
+    );
+  }
+
+  function renderEditingAuditNotice() {
+    var audit = state && state.editingAudit ? state.editingAudit : null;
+    if (!audit || !audit.hasIssues || !audit.summaryMessage) return "";
+    return (
+      '<div class="audit-banner" role="status">' +
+      '  <strong>Data Audit Notice:</strong> ' + escapeHtml(audit.summaryMessage) +
+      "</div>"
+    );
+  }
+
   function renderMonthAndDateRangeSection() {
     var selMonth = state.selectedMonthFilter || null;
     var availMonths = state.availableMonths || [];
@@ -628,11 +677,16 @@
           '    <span class="range-period-label">' + escapeHtml(summary.startDateDisplay) + " &ndash; " + escapeHtml(summary.endDateDisplay) + "</span>" +
           '    <span class="badge stage-EDITED">' + escapeHtml(completedCnt) + " Completed</span>" +
           "  </div>" +
+          (summary.hasOpeningDue
+            ? '<div class="ledger-opening-due-note">Opening Payment Due before range: <strong>' + escapeHtml(summary.openingPaymentDue) + "</strong></div>"
+            : "") +
           '  <div class="range-metrics-grid">' +
-          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Total Completed Work</span><span class="range-metric-val c-ink">' + escapeHtml(summary.totalWorkAmount) + "</span></button>" +
-          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Total Amount Received</span><span class="range-metric-val c-green">' + escapeHtml(summary.paymentReceived) + "</span></button>" +
-          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Extra Advance Received</span><span class="range-metric-val ' + (summary.hasExtraAdvance ? "c-teal" : "c-ink") + '">' + escapeHtml(summary.advanceAmount) + "</span></button>" +
-          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Remaining Payment Due</span><span class="range-metric-val ' + (summary.hasRemainingBalance ? "c-orange" : "c-green") + '">' + escapeHtml(summary.remainingBalance) + "</span></button>" +
+          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Opening Advance Balance</span><span class="range-metric-val c-teal">' + escapeHtml(summary.openingAdvanceBalance) + "</span></button>" +
+          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Advance Received During Period</span><span class="range-metric-val c-green">' + escapeHtml(summary.paymentReceived) + "</span></button>" +
+          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Editing Work Completed During Period</span><span class="range-metric-val c-orange">' + escapeHtml(summary.totalWorkAmount) + "</span></button>" +
+          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Payments Adjusted</span><span class="range-metric-val c-ink">' + escapeHtml(summary.paymentsAdjusted) + "</span></button>" +
+          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Closing Advance Balance</span><span class="range-metric-val ' + (summary.hasExtraAdvance ? "c-teal" : "c-ink") + '">' + escapeHtml(summary.advanceAmount) + "</span></button>" +
+          '    <button type="button" class="range-metric" data-action="unlock-amount"><span class="range-metric-label">Closing Payment Due</span><span class="range-metric-val ' + (summary.hasRemainingBalance ? "c-orange" : "c-green") + '">' + escapeHtml(summary.remainingBalance) + "</span></button>" +
           "  </div>" +
           '  <button type="button" class="btn primary full invoice-cta-btn" data-action="open-invoice-dialog">&#128196; Custom Range Invoice &amp; Work Report</button>' +
           "</div>";

@@ -156,7 +156,7 @@ fun TrackerHomeScreen(
         }
     }
 
-    // Strictly separate Editing Earnings cards (never mixed with Shoot income)
+    // Strictly separate Editing Accounting cards (never mixed with Shoot income)
     val editingGridCards = remember(state.dashboard.editing, state.amountsUnlocked, c) {
         val e = state.dashboard.editing
         val unlocked = state.amountsUnlocked
@@ -174,9 +174,21 @@ fun TrackerHomeScreen(
                 isMoney = false
             ),
             SummaryCardItem(
-                label = "Total Editing earnings",
+                label = "Editing Advance Received",
+                value = FormatUtils.formatMaskedCurrency(e.editingPaisaReceived, unlocked),
+                accentColor = c.paidGreen,
+                isMoney = true
+            ),
+            SummaryCardItem(
+                label = "Editing Work Completed",
                 value = FormatUtils.formatMaskedCurrency(e.totalEditingEarnings, unlocked),
                 accentColor = c.orangePrimary,
+                isMoney = true
+            ),
+            SummaryCardItem(
+                label = "Editing Advance Balance Remaining",
+                value = FormatUtils.formatMaskedCurrency(e.editingAdvanceReceived, unlocked),
+                accentColor = if (e.editingAdvanceReceived > 0.005) c.advanceTeal else c.inkPrimary,
                 isMoney = true
             ),
             SummaryCardItem(
@@ -184,27 +196,16 @@ fun TrackerHomeScreen(
                 value = FormatUtils.formatMaskedCurrency(e.editPending, unlocked),
                 accentColor = c.pendingAmber,
                 isMoney = true
-            ),
-            SummaryCardItem(
-                label = "Editing paisa mil gaya",
-                value = FormatUtils.formatMaskedCurrency(e.editingPaisaReceived, unlocked),
-                accentColor = c.paidGreen,
-                isMoney = true
-            ),
-            SummaryCardItem(
-                label = "Editing advance received",
-                value = FormatUtils.formatMaskedCurrency(e.editingAdvanceReceived, unlocked),
-                accentColor = c.advanceTeal,
-                isMoney = true
             )
         )
     }
 
     val editingRemainingCard = remember(state.dashboard.editing, state.amountsUnlocked, c) {
+        val due = state.dashboard.editing.editingRemaining
         SummaryCardItem(
-            label = "Editing ka itna paisa lena hai",
-            value = FormatUtils.formatMaskedCurrency(state.dashboard.editing.editingRemaining, state.amountsUnlocked),
-            accentColor = c.orangePrimary,
+            label = "Editing Payment Due",
+            value = FormatUtils.formatMaskedCurrency(due, state.amountsUnlocked),
+            accentColor = if (due > 0.005) c.orangePrimary else c.paidGreen,
             isMoney = true
         )
     }
@@ -595,7 +596,7 @@ fun TrackerHomeScreen(
                 }
             }
 
-            // A1. Separate Total Editing Earnings Section
+            // A1. Separate Editing Accounting Section
             item(key = "editing_earnings_section", contentType = "earnings_section") {
                 val monthScope = state.selectedMonthFilter?.shortLabel() ?: "All Months"
                 Column(
@@ -603,7 +604,7 @@ fun TrackerHomeScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     EarningsSectionLabel(
-                        title = "Total Editing Earnings • $monthScope",
+                        title = "Editing Accounting • $monthScope",
                         dotColor = c.orangePrimary
                     )
                     editingGridCards.chunked(2).forEach { rowItems ->
@@ -625,6 +626,112 @@ fun TrackerHomeScreen(
                         onClick = { onSummaryCardClick(editingRemainingCard) },
                         modifier = Modifier.testTag("editing_outstanding_card")
                     )
+
+                    // Monthly Opening -> Period -> Closing Editing Accounting Report
+                    state.monthlyEditingReport?.let { rep ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = c.surfaceSoft,
+                            border = BorderStroke(1.dp, c.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("monthly_editing_ledger_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Monthly Editing Report ($monthScope)",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = c.inkPrimary
+                                    )
+                                    if (rep.openingPaymentDue > 0.005) {
+                                        StatusTag(
+                                            label = "Opening Due: ${FormatUtils.formatMaskedCurrency(rep.openingPaymentDue, state.amountsUnlocked)}",
+                                            backgroundColor = c.orangeSoftBg,
+                                            textColor = c.orangePrimary
+                                        )
+                                    }
+                                }
+                                val ledgerItems = listOf(
+                                    SummaryCardItem(
+                                        label = "Opening Advance Balance",
+                                        value = FormatUtils.formatMaskedCurrency(rep.openingAdvanceBalance, state.amountsUnlocked),
+                                        accentColor = c.advanceTeal,
+                                        isMoney = true
+                                    ),
+                                    SummaryCardItem(
+                                        label = "Advance Received During Period",
+                                        value = FormatUtils.formatMaskedCurrency(rep.advanceReceivedDuringPeriod, state.amountsUnlocked),
+                                        accentColor = c.paidGreen,
+                                        isMoney = true
+                                    ),
+                                    SummaryCardItem(
+                                        label = "Editing Work Completed During Period",
+                                        value = FormatUtils.formatMaskedCurrency(rep.editingWorkCompletedDuringPeriod, state.amountsUnlocked),
+                                        accentColor = c.orangePrimary,
+                                        isMoney = true
+                                    ),
+                                    SummaryCardItem(
+                                        label = "Payments Adjusted",
+                                        value = FormatUtils.formatMaskedCurrency(rep.paymentsAdjusted, state.amountsUnlocked),
+                                        accentColor = c.inkPrimary,
+                                        isMoney = true
+                                    ),
+                                    SummaryCardItem(
+                                        label = "Closing Advance Balance",
+                                        value = FormatUtils.formatMaskedCurrency(rep.closingAdvanceBalance, state.amountsUnlocked),
+                                        accentColor = if (rep.closingAdvanceBalance > 0.005) c.advanceTeal else c.inkPrimary,
+                                        isMoney = true
+                                    ),
+                                    SummaryCardItem(
+                                        label = "Closing Payment Due",
+                                        value = FormatUtils.formatMaskedCurrency(rep.closingPaymentDue, state.amountsUnlocked),
+                                        accentColor = if (rep.closingPaymentDue > 0.005) c.orangePrimary else c.paidGreen,
+                                        isMoney = true
+                                    )
+                                )
+                                ledgerItems.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        pair.forEach { tile ->
+                                            DashboardSummaryCard(
+                                                item = tile,
+                                                onClick = { onSummaryCardClick(tile) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.editingAudit.hasIssues) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.surfaceSoft,
+                            border = BorderStroke(1.dp, c.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("editing_audit_banner")
+                        ) {
+                            Text(
+                                text = "Data Audit Notice: ${state.editingAudit.summaryMessage()}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = c.pendingAmber,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                 }
             }
 

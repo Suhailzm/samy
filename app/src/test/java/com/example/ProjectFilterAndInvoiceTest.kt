@@ -151,16 +151,11 @@ class ProjectFilterAndInvoiceTest {
 
     @Test
     fun dateRangeFilter_respectsInclusiveBounds_andMatchesAllFiveCompletedEditingStages() {
-        val dashboard = DashboardMetrics(
-            editing = EditingEarningsMetrics(editingAdvanceReceived = 1500.0),
-            shoot = ShootEarningsMetrics(shootAdvanceReceived = 9000.0)
-        )
         val summary = ProjectFilterAndInvoice.computeDateRangeSummary(
             projects = sampleProjects,
             payments = samplePayments,
             startDateIso = "2026-11-01",
-            endDateIso = "2026-11-28",
-            dashboard = dashboard
+            endDateIso = "2026-11-28"
         )
 
         assertTrue(summary.isValidRange)
@@ -168,12 +163,18 @@ class ProjectFilterAndInvoiceTest {
         // All 3 range projects remain available for list filtering: p3 (Nov 01), p2 (Nov 12), p4 (Nov 28)
         assertEquals(listOf("p3", "p2", "p4"), summary.projects.map { it.id })
         assertEquals(3, summary.projectCount)
+        // Prior to Nov 01: p1 (₹1,200 closed in Oct) with ₹0 Oct payments -> Opening Due ₹1,200, Opening Advance ₹0
+        assertEquals(0.0, summary.openingAdvanceBalance, 0.01)
+        assertEquals(1200.0, summary.openingPaymentDue, 0.01)
         // Both p3 (CLIENT_KO_BHEJA, ₹1,500) and p2 (EDITED, ₹4,000) count as completed editing work; p4 (EDITING_CHAL_RAHI_HAI) excluded
         assertEquals(2, summary.completedProjectCount)
         assertEquals(5500.0, summary.totalWorkAmount, 0.01)
-        assertEquals(1500.0, summary.paymentReceived, 0.01)
+        // Nov Editing payments: pay1 (₹2,000) + pay2 (₹1,500) = ₹3,500; Shoot payment pay_shoot (₹9,000) strictly excluded!
+        assertEquals(3500.0, summary.paymentReceived, 0.01)
+        assertEquals(3500.0, summary.paymentsAdjusted, 0.01)
+        // Closing net = (-1200) + 3500 - 5500 = -3200 -> Closing Advance ₹0, Closing Due ₹3,200
         assertEquals(0.0, summary.advanceAmount, 0.01)
-        assertEquals(4000.0, summary.remainingBalance, 0.01)
+        assertEquals(3200.0, summary.remainingBalance, 0.01)
         assertEquals("Partial", summary.paymentStatus)
     }
 

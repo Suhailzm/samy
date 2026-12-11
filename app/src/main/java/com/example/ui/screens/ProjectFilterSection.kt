@@ -353,19 +353,37 @@ fun ProjectMonthAndDateRangeCard(
                             )
                         }
 
+                        if (dateRangeSummary.openingPaymentDue > 0.005) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = c.orangeSoftBg,
+                                border = BorderStroke(1.dp, c.orangeBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onAmountTap)
+                            ) {
+                                Text(
+                                    text = "Opening Payment Due before range: ${FormatUtils.formatMaskedCurrency(dateRangeSummary.openingPaymentDue, amountsUnlocked)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = c.orangePrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             RangeMetricTile(
-                                label = "Total Completed Work",
-                                value = FormatUtils.formatMaskedCurrency(dateRangeSummary.totalWorkAmount, amountsUnlocked),
-                                accentColor = c.inkPrimary,
+                                label = "Opening Advance Balance",
+                                value = FormatUtils.formatMaskedCurrency(dateRangeSummary.openingAdvanceBalance, amountsUnlocked),
+                                accentColor = c.advanceTeal,
                                 onClick = onAmountTap,
                                 modifier = Modifier.weight(1f)
                             )
                             RangeMetricTile(
-                                label = "Total Amount Received",
+                                label = "Advance Received During Period",
                                 value = FormatUtils.formatMaskedCurrency(dateRangeSummary.paymentReceived, amountsUnlocked),
                                 accentColor = c.paidGreen,
                                 onClick = onAmountTap,
@@ -378,14 +396,34 @@ fun ProjectMonthAndDateRangeCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             RangeMetricTile(
-                                label = "Extra Advance Received",
+                                label = "Editing Work Completed During Period",
+                                value = FormatUtils.formatMaskedCurrency(dateRangeSummary.totalWorkAmount, amountsUnlocked),
+                                accentColor = c.orangePrimary,
+                                onClick = onAmountTap,
+                                modifier = Modifier.weight(1f)
+                            )
+                            RangeMetricTile(
+                                label = "Payments Adjusted",
+                                value = FormatUtils.formatMaskedCurrency(dateRangeSummary.paymentsAdjusted, amountsUnlocked),
+                                accentColor = c.inkPrimary,
+                                onClick = onAmountTap,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RangeMetricTile(
+                                label = "Closing Advance Balance",
                                 value = FormatUtils.formatMaskedCurrency(dateRangeSummary.advanceAmount, amountsUnlocked),
                                 accentColor = if (dateRangeSummary.advanceAmount > 0.005) c.advanceTeal else c.inkSecondary,
                                 onClick = onAmountTap,
                                 modifier = Modifier.weight(1f)
                             )
                             RangeMetricTile(
-                                label = "Remaining Payment Due",
+                                label = "Closing Payment Due",
                                 value = FormatUtils.formatMaskedCurrency(dateRangeSummary.remainingBalance, amountsUnlocked),
                                 accentColor = if (dateRangeSummary.remainingBalance > 0.005) c.orangePrimary else c.paidGreen,
                                 onClick = onAmountTap,
