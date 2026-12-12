@@ -133,13 +133,28 @@ class AndroidApkPackageInspector(private val context: Context) : ApkPackageInspe
 
     private fun getInstalledPackageInfo(pm: PackageManager, pkg: String): PackageInfo? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageInfo(
+            val primary = pm.getPackageInfo(
                 pkg,
                 PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
             )
+            if (primary.signingInfo != null) {
+                primary
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(
+                    pkg,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNATURES.toLong())
+                )
+            }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             @Suppress("DEPRECATION")
-            pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+            val primary = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+            if (primary.signingInfo != null) {
+                primary
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+            }
         } else {
             @Suppress("DEPRECATION")
             pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
@@ -197,7 +212,8 @@ class AndroidApkPackageInspector(private val context: Context) : ApkPackageInspe
                     multipleSigners = true
                     signingInfo.apkContentsSigners?.toList().orEmpty()
                 }
-                else -> signingInfo.signingCertificateHistory?.toList().orEmpty()
+                else -> signingInfo.signingCertificateHistory?.takeIf { it.isNotEmpty() }?.toList()
+                    ?: signingInfo.apkContentsSigners?.toList().orEmpty()
             }
         } else {
             @Suppress("DEPRECATION")

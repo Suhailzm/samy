@@ -167,6 +167,51 @@ class SearchInputTypingTest {
     }
 
     @Test
+    fun staleAsyncParentEchoNeverScramblesOrOverwritesTypedText() {
+        var parentQuery by mutableStateOf("")
+        val emitted = mutableListOf<String>()
+
+        composeRule.setContent {
+            SamygrapherTheme(darkTheme = false) {
+                TrackerSearchBar(
+                    query = parentQuery,
+                    onQueryChange = { emitted.add(it) }
+                )
+            }
+        }
+
+        val field = composeRule.onNodeWithTag("tracker_search_input")
+        field.performClick()
+        field.performTextInput("i")
+        field.performTextInput("d")
+        field.performTextInput("e")
+        field.performTextInput("h")
+        composeRule.waitForIdle()
+        assertEquals(listOf("i", "id", "ide", "ideh"), emitted)
+        field.assertTextEquals("ideh")
+
+        // Simulate stale async parent emissions arriving late ("i", then "id")
+        parentQuery = "i"
+        composeRule.waitForIdle()
+        field.assertTextEquals("ideh")
+
+        parentQuery = "id"
+        composeRule.waitForIdle()
+        field.assertTextEquals("ideh")
+
+        // Continue typing while lagged parent catches up — exact characters preserved
+        field.performTextInput("a")
+        composeRule.waitForIdle()
+        field.assertTextEquals("ideha")
+        assertEquals("ideha", emitted.last())
+
+        // Genuine external reset (e.g. Wipe All Data / Clear All) still clears cleanly
+        parentQuery = ""
+        composeRule.waitForIdle()
+        field.assertTextEquals("Search drive number, client, project, shoot...", "")
+    }
+
+    @Test
     fun projectFilteringSupportsSpacesNumbersHindiAndPreservesOriginalQuery() {
         val projects = listOf(
             TrackerProject(

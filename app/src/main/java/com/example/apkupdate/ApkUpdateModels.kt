@@ -26,6 +26,7 @@ object ApkUpdateConfig {
     const val DEFAULT_MAX_APK_BYTES: Long = 150L * 1024L * 1024L
     const val MAX_APK_BYTES: Long = DEFAULT_MAX_APK_BYTES
     const val FOREGROUND_CHECK_THROTTLE_MS: Long = 15L * 60L * 1000L
+    const val BACKGROUND_RETURN_THROTTLE_MS: Long = 30L * 1000L
 
     /**
      * Always points to the authoritative GitHub latest.json manifest so stale secrets

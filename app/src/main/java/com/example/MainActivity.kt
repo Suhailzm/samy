@@ -28,6 +28,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.apkupdate.ApkDownloadResult
 import com.example.apkupdate.ApkUpdateCheckResult
+import com.example.apkupdate.ApkUpdateConfig
 import com.example.apkupdate.ApkUpdateManager
 import com.example.apkupdate.ApkUpdateManifest
 import com.example.auth.authStateFlow
@@ -204,25 +205,51 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
     var apkUpdateDialogState by remember { mutableStateOf<ApkUpdateDialogState>(ApkUpdateDialogState.Hidden) }
     var activeDownloadJob by remember { mutableStateOf<Job?>(null) }
 
-    var hasRunInitialUpdateCheck by remember(currentUser.uid) { mutableStateOf(false) }
+    var activeUpdateCheckJob by remember { mutableStateOf<Job?>(null) }
+    var hasCompletedInitialUpdateCheck by remember(currentUser.uid) { mutableStateOf(false) }
+    var wasBackgrounded by remember(currentUser.uid) { mutableStateOf(false) }
 
     val handleUpdateCheckResult: (ApkUpdateCheckResult) -> Unit = { check ->
         when (check) {
             is ApkUpdateCheckResult.UpdateAvailable -> {
+                hasCompletedInitialUpdateCheck = true
                 pendingApkUpdate = check.manifest
                 if (apkUpdateDialogState is ApkUpdateDialogState.Hidden) {
                     apkUpdateDialogState = ApkUpdateDialogState.Available(check.manifest)
                 }
             }
             is ApkUpdateCheckResult.UpToDate -> {
+                hasCompletedInitialUpdateCheck = true
                 pendingApkUpdate = null
             }
             is ApkUpdateCheckResult.Skipped -> {
+                val isTransientSkip = check.reason == "Device is offline." ||
+                    check.reason == "Foreground update check throttled."
+                if (!isTransientSkip) {
+                    hasCompletedInitialUpdateCheck = true
+                }
                 pendingApkUpdate = check.pendingManifest ?: apkUpdateManager.getPendingUpdate()
             }
             is ApkUpdateCheckResult.Failed -> {
-                // Keep any valid persisted pending update visible even if this check failed offline
+                // Keep any valid persisted pending update visible and allow retry on next resume
                 pendingApkUpdate = apkUpdateManager.getPendingUpdate()
+            }
+        }
+    }
+
+    val triggerUpdateCheck: (Boolean, Long) -> Unit = { isColdStart, throttleIntervalMs ->
+        if (
+            !uiState.isLoading &&
+            apkUpdateDialogState is ApkUpdateDialogState.Hidden &&
+            activeDownloadJob?.isActive != true &&
+            activeUpdateCheckJob?.isActive != true
+        ) {
+            activeUpdateCheckJob = scope.launch {
+                val result = apkUpdateManager.checkForUpdateIfDue(
+                    isColdStart = isColdStart,
+                    throttleIntervalMs = throttleIntervalMs
+                )
+                handleUpdateCheckResult(result)
             }
         }
     }
@@ -237,13 +264,16 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
         }
     }
 
-    // On foreground resume:
-    // 1. Refresh persisted pending update against installed versionCode (clears icon automatically after install).
-    // 2. If returning from Android "Install unknown apps" Settings with permission granted, transition to ReadyToInstall.
-    // 3. Otherwise trigger a throttled GitHub latest.json check (silently ignored when offline/equal/older/throttled).
+    // Lifecycle-driven GitHub latest.json check:
+    // 1. On ON_STOP, mark app as backgrounded so reopening from launcher/recent apps (including Android 12+
+    //    back-to-home) checks promptly instead of waiting 15 minutes.
+    // 2. On ON_RESUME, refresh persisted pending update, handle Install-unknown-apps return, and trigger
+    //    either the initial cold-start check (if not yet completed) or a throttled resume check.
     DisposableEffect(lifecycleOwner, apkUpdateManager, uiState.isLoading) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_STOP) {
+                wasBackgrounded = true
+            } else if (event == Lifecycle.Event.ON_RESUME) {
                 pendingApkUpdate = apkUpdateManager.getPendingUpdate()
                 val pendingPerm = apkUpdateDialogState as? ApkUpdateDialogState.PermissionRequired
                 if (pendingPerm != null && ApkUpdateManager.canInstallPackages(context)) {
@@ -251,14 +281,14 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
                         manifest = pendingPerm.manifest,
                         verifiedApkFile = pendingPerm.verifiedApkFile
                     )
-                } else if (
-                    hasRunInitialUpdateCheck &&
-                    !uiState.isLoading &&
-                    apkUpdateDialogState is ApkUpdateDialogState.Hidden &&
-                    activeDownloadJob?.isActive != true
-                ) {
-                    scope.launch {
-                        handleUpdateCheckResult(apkUpdateManager.checkForUpdateIfDue(isColdStart = false))
+                } else if (!uiState.isLoading) {
+                    if (!hasCompletedInitialUpdateCheck) {
+                        triggerUpdateCheck(true, ApkUpdateConfig.FOREGROUND_CHECK_THROTTLE_MS)
+                    } else if (wasBackgrounded) {
+                        wasBackgrounded = false
+                        triggerUpdateCheck(false, ApkUpdateConfig.BACKGROUND_RETURN_THROTTLE_MS)
+                    } else {
+                        triggerUpdateCheck(false, ApkUpdateConfig.FOREGROUND_CHECK_THROTTLE_MS)
                     }
                 }
             }
@@ -269,13 +299,16 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
         }
     }
 
-    // Check GitHub latest.json APK release manifest silently after initial sign-in & load settle
+    // Check GitHub latest.json APK release manifest silently after initial sign-in & load settle.
+    // If the activity is temporarily paused during settle, ON_RESUME above will run the cold-start check immediately.
     LaunchedEffect(currentUser.uid, uiState.isLoading) {
-        if (!uiState.isLoading && !hasRunInitialUpdateCheck) {
-            delay(1_500L)
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                hasRunInitialUpdateCheck = true
-                handleUpdateCheckResult(apkUpdateManager.checkForUpdateIfDue(isColdStart = true))
+        if (!uiState.isLoading && !hasCompletedInitialUpdateCheck) {
+            delay(500L)
+            if (
+                !hasCompletedInitialUpdateCheck &&
+                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            ) {
+                triggerUpdateCheck(true, ApkUpdateConfig.FOREGROUND_CHECK_THROTTLE_MS)
             }
         }
     }
@@ -476,7 +509,7 @@ fun TrackerWorkspace(currentUser: FirebaseUser) {
                         is ApkUpdateDialogState.Available -> current.manifest.versionCode
                         is ApkUpdateDialogState.PermissionRequired -> current.manifest.versionCode
                         is ApkUpdateDialogState.ReadyToInstall -> current.manifest.versionCode
-                        is ApkUpdateDialogState.Error -> current.manifest.versionCode
+                        is ApkUpdateDialogState.Error -> null
                         is ApkUpdateDialogState.Downloading -> null
                         ApkUpdateDialogState.Hidden -> null
                     }

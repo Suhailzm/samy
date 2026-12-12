@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
@@ -24,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -150,6 +152,7 @@ fun TrackerSearchBar(
     modifier: Modifier = Modifier
 ) {
     val c = TrackerColors
+    val keyboardController = LocalSoftwareKeyboardController.current
     var textFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(
             TextFieldValue(
@@ -158,10 +161,18 @@ fun TrackerSearchBar(
             )
         )
     }
-    var lastExternalQuery by remember { mutableStateOf(query) }
-    if (query != lastExternalQuery) {
-        lastExternalQuery = query
-        if (query != textFieldValue.text) {
+    val pendingEmittedTexts = remember { ArrayDeque<String>() }
+
+    LaunchedEffect(query) {
+        if (query == textFieldValue.text) {
+            pendingEmittedTexts.clear()
+            return@LaunchedEffect
+        }
+        val staleIndex = pendingEmittedTexts.indexOf(query)
+        if (staleIndex >= 0) {
+            repeat(staleIndex + 1) { pendingEmittedTexts.removeFirstOrNull() }
+        } else {
+            pendingEmittedTexts.clear()
             textFieldValue = TextFieldValue(
                 text = query,
                 selection = TextRange(query.length)
@@ -175,6 +186,10 @@ fun TrackerSearchBar(
             val previousText = textFieldValue.text
             textFieldValue = updated
             if (updated.text != previousText) {
+                if (pendingEmittedTexts.size >= 32) {
+                    pendingEmittedTexts.removeFirstOrNull()
+                }
+                pendingEmittedTexts.addLast(updated.text)
                 onQueryChange(updated.text)
             }
         },
@@ -202,6 +217,7 @@ fun TrackerSearchBar(
             if (textFieldValue.text.isNotEmpty()) {
                 IconButton(
                     onClick = {
+                        pendingEmittedTexts.clear()
                         textFieldValue = TextFieldValue(text = "", selection = TextRange.Zero)
                         onQueryChange("")
                     }
@@ -219,6 +235,9 @@ fun TrackerSearchBar(
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Text,
             imeAction = ImeAction.Search
+        ),
+        keyboardActions = KeyboardActions(
+            onSearch = { keyboardController?.hide() }
         ),
         shape = RoundedCornerShape(12.dp),
         colors = OutlinedTextFieldDefaults.colors(

@@ -11,6 +11,7 @@ import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -148,7 +149,8 @@ open class ConfigurableHttpUrlConnectionApkClient(
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 useCaches = false
-                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0")
+                setRequestProperty("Pragma", "no-cache")
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", "*/*")
                 if (requestIdentityEncoding) {
@@ -174,27 +176,50 @@ open class ConfigurableHttpUrlConnectionApkClient(
         throw ApkDownloadValidationException("Redirect limit exceeded.")
     }
 
+    private fun buildCacheBustedManifestUrl(httpsUrl: String): String {
+        val uri = runCatching { java.net.URI(httpsUrl) }.getOrNull() ?: return httpsUrl
+        val host = uri.host?.lowercase().orEmpty()
+        if (host != "raw.githubusercontent.com") return httpsUrl
+        val separator = if (httpsUrl.contains('?')) '&' else '?'
+        return "${httpsUrl}${separator}t=${System.currentTimeMillis()}"
+    }
+
     override suspend fun fetchText(httpsUrl: String): String = withContext(Dispatchers.IO) {
-        val conn = openVerifiedConnection(httpsUrl, requestIdentityEncoding = false)
-        try {
-            BufferedInputStream(conn.inputStream).use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8 * 1024)
-                var total = 0
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    total += read
-                    if (total > ApkUpdateConfig.MAX_MANIFEST_BYTES) {
-                        throw ApkDownloadValidationException("Manifest exceeded max allowed size.")
+        var lastError: Exception? = null
+        val maxAttempts = 2
+        for (attempt in 1..maxAttempts) {
+            val requestUrl = buildCacheBustedManifestUrl(httpsUrl)
+            var conn: HttpURLConnection? = null
+            try {
+                conn = openVerifiedConnection(requestUrl, requestIdentityEncoding = false)
+                return@withContext BufferedInputStream(conn.inputStream).use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > ApkUpdateConfig.MAX_MANIFEST_BYTES) {
+                            throw ApkDownloadValidationException("Manifest exceeded max allowed size.")
+                        }
+                        out.write(buf, 0, read)
                     }
-                    out.write(buf, 0, read)
+                    out.toString(Charsets.UTF_8.name())
                 }
-                out.toString(Charsets.UTF_8.name())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApkDownloadValidationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                lastError = e
+                if (attempt == maxAttempts) throw e
+                delay(MANIFEST_RETRY_DELAY_MS)
+            } finally {
+                conn?.disconnect()
             }
-        } finally {
-            conn.disconnect()
         }
+        throw lastError ?: java.io.IOException("Failed to fetch update manifest.")
     }
 
     override suspend fun downloadToFile(
@@ -344,6 +369,7 @@ open class ConfigurableHttpUrlConnectionApkClient(
         private const val MAX_REDIRECTS = 5
         private const val STREAM_BUFFER_BYTES = 32 * 1024
         private const val PROGRESS_STEP_BYTES = 128 * 1024L
+        private const val MANIFEST_RETRY_DELAY_MS = 600L
         private const val USER_AGENT = "SAMYGRAPHER-Android-Updater"
     }
 }
@@ -483,8 +509,6 @@ class ApkUpdateManager(
             return@withContext ApkUpdateCheckResult.Skipped("Device is offline.")
         }
 
-        dismissedStore.recordCheckTimestampMs(clockMs())
-
         val rawManifest = try {
             httpClient.fetchText(cleanUrl)
         } catch (e: CancellationException) {
@@ -508,6 +532,10 @@ class ApkUpdateManager(
         } catch (e: Exception) {
             return@withContext ApkUpdateCheckResult.Failed("Untrusted or invalid update manifest rejected: ${e.message}")
         }
+
+        // Record timestamp ONLY after the manifest was actually fetched and verified so transient
+        // network errors or offline startups never trigger the foreground throttle cooldown.
+        dismissedStore.recordCheckTimestampMs(clockMs())
 
         // Strict version comparison: offer an update ONLY when remoteVersionCode > installedVersionCode
         if (manifest.versionCode.toLong() <= installedVersionCode) {

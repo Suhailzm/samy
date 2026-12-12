@@ -393,4 +393,98 @@ class PermanentUpdateSystemTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun failedCheckDoesNotLockOutImmediateRetry_andBackgroundReturnDetectsNewReleasePromptly() = runTest {
+        var nowMs = 1_750_000_000_000L
+        var shouldFail = true
+        var remoteJson = buildLatestJson(versionCode = 13, versionName = "1.12")
+        var fetchCalls = 0
+
+        val client = object : ApkHttpClient {
+            override suspend fun fetchText(httpsUrl: String): String {
+                fetchCalls++
+                if (shouldFail) {
+                    throw java.io.IOException("Temporary DNS failure")
+                }
+                return remoteJson
+            }
+
+            override suspend fun downloadToFile(
+                httpsUrl: String,
+                destFile: File,
+                expectedSize: Long,
+                onProgress: (Long, Long) -> Unit
+            ) = Unit
+        }
+
+        val manager = ApkUpdateManager(
+            updatesDir = File(tempDir, "updates_retry"),
+            currentPackageName = appPkg,
+            currentVersionCode = 13,
+            isNetworkAvailable = { true },
+            httpClient = client,
+            packageInspector = fakeInspector(installedVersionCode = 13L, archiveVersionCode = 14L),
+            manifestUrlProvider = { githubManifestUrl },
+            pinnedPublicKeyProvider = { "" },
+            dismissedStore = SharedPreferencesDismissedUpdateStore(app),
+            clockMs = { nowMs }
+        )
+
+        // 1. Cold start fails due to transient network error -> must NOT start throttle cooldown
+        val firstAttempt = manager.checkForUpdateIfDue(isColdStart = true)
+        assertTrue(firstAttempt is ApkUpdateCheckResult.Failed)
+        assertEquals(1, fetchCalls)
+
+        // 2. Network recovers 2 seconds later and user resumes app -> MUST retry immediately (not throttled!)
+        shouldFail = false
+        nowMs += 2_000L
+        val retryAttempt = manager.checkForUpdateIfDue(isColdStart = false)
+        assertTrue("Retry after failed check must not be throttled", retryAttempt is ApkUpdateCheckResult.UpToDate)
+        assertEquals(2, fetchCalls)
+
+        // 3. New release v1.13 (build 14) is published 35 seconds later while app was in background
+        remoteJson = buildLatestJson(versionCode = 14, versionName = "1.13", releaseNotes = "Fixed search & updater")
+        nowMs += 35_000L
+        val backgroundReturnCheck = manager.checkForUpdateIfDue(
+            isColdStart = false,
+            throttleIntervalMs = ApkUpdateConfig.BACKGROUND_RETURN_THROTTLE_MS
+        )
+        assertTrue(
+            "Returning from background after 35s must detect newly published v1.13",
+            backgroundReturnCheck is ApkUpdateCheckResult.UpdateAvailable
+        )
+        assertEquals(14, (backgroundReturnCheck as ApkUpdateCheckResult.UpdateAvailable).manifest.versionCode)
+        assertEquals(3, fetchCalls)
+    }
+
+    @Test
+    fun manifestFetchText_retriesOnceOnTransientServerErrorAndSucceeds() = runTest {
+        val attempts = AtomicInteger(0)
+        val payload = buildLatestJson(versionCode = 14, versionName = "1.13")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/latest.json") { exchange ->
+            val attempt = attempts.incrementAndGet()
+            if (attempt == 1) {
+                exchange.sendResponseHeaders(503, -1)
+                exchange.close()
+            } else {
+                val bytes = payload.toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+        }
+        server.start()
+        try {
+            val client = ConfigurableHttpUrlConnectionApkClient(
+                urlValidator = { it.startsWith("http://127.0.0.1:") }
+            )
+            val result = client.fetchText("http://127.0.0.1:${server.address.port}/latest.json")
+            assertEquals(payload, result)
+            assertEquals(2, attempts.get())
+        } finally {
+            server.stop(0)
+        }
+    }
 }
