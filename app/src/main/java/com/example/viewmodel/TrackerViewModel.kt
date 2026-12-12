@@ -1,6 +1,9 @@
 package com.example.viewmodel
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
@@ -175,6 +178,8 @@ class TrackerViewModel(
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
+    var searchQueryInput by mutableStateOf("")
+        private set
     private val _selectedStageFilter = MutableStateFlow<ProjectStage?>(null)
     private val _currentCalendarMonth = MutableStateFlow(YearMonthFilter.currentMonth(todayIsoProvider()))
     private val _selectedMonthFilter = MutableStateFlow<YearMonthFilter?>(_currentCalendarMonth.value)
@@ -426,7 +431,8 @@ class TrackerViewModel(
     }
 
     fun updateSearchQuery(query: String) {
-        if (_searchQuery.value == query) return
+        if (searchQueryInput == query && _searchQuery.value == query) return
+        searchQueryInput = query
         _searchQuery.value = query
         recordUserActivity()
     }
@@ -821,6 +827,7 @@ class TrackerViewModel(
             try {
                 repository.wipeAllUserData(signedInUid)
                 // Clear stale UI filters, errors, and in-flight trackers; Firestore streams auto-refresh to empty/₹0
+                searchQueryInput = ""
                 _searchQuery.value = ""
                 _selectedStageFilter.value = null
                 _currentCalendarMonth.value = YearMonthFilter.currentMonth(todayIsoProvider())

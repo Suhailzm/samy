@@ -810,7 +810,7 @@ fun TrackerHomeScreen(
             // B. Search Field below Dashboard
             item(key = "search_bar", contentType = "search_bar") {
                 TrackerSearchBar(
-                    query = state.searchQuery,
+                    query = viewModel.searchQueryInput,
                     onQueryChange = { viewModel.updateSearchQuery(it) }
                 )
             }

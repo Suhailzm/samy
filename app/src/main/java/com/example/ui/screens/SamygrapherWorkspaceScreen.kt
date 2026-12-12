@@ -1327,7 +1327,7 @@ private fun StudioProjectsTab(
                 }
 
                 TrackerSearchBar(
-                    query = state.searchQuery,
+                    query = viewModel.searchQueryInput,
                     onQueryChange = { viewModel.updateSearchQuery(it) },
                     placeholder = "Search client, project, drive number, shoot..."
                 )
